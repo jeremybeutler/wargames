@@ -757,13 +757,8 @@ async function submitAction(action, body) {
       headers: gameHeaders(),
       body: JSON.stringify(body),
     })
-    const previousEventCount = game.value?.events.length ?? 0
     game.value = response
     notice.value = ''
-    if (action === 'destroy-ring') {
-      const newEvents = response.events.slice(previousEventCount)
-      notice.value = newEvents.join(' ') || response.events[response.events.length - 1] || 'Action resolved.'
-    }
     movementMode.value = false
     destination.value = null
     movementPreview.value = null
@@ -1087,8 +1082,8 @@ async function copyJoinLink() {
   try {
     await navigator.clipboard.writeText(`${window.location.origin}/?game=${game.value.code}`)
     notice.value = 'Join link copied.'
-  } catch (copyError) {
-    error.value = `Could not copy the join link: ${copyError.message}`
+  } catch {
+    error.value = "Couldn't copy the link here. Share the game code or the QR code instead."
   }
 }
 
@@ -1168,13 +1163,22 @@ function hostPartyPlace(party) {
   return mappedPlace(party.start)
 }
 
-// Battle overlay: every new battle (yours or anyone's, picked up by polling) plays out as
-// tumbling dice that settle, then the two totals are compared.
+// Cinematic battle: every new battle (yours or anyone's, picked up by polling) plays as a short
+// scene. The camera dives to the battlefield, the two sides face off, the dice clash, losses
+// fall and a title card names the outcome. Click to skip to the verdict.
 const battleOverlay = ref(null)
+const cameraMoving = ref(false)
 let seenBattleGame = ''
 let seenBattleId = null
 let battleTimers = []
 let battleCloseTimer = 0
+let savedCamera = null
+/** Counts scenes, so a timer from an earlier (skipped or replaced) scene never acts on a newer one. */
+let battleSceneCount = 0
+/** When each beat starts, in ms from the start of the scene. */
+const BATTLE_BEATS = { faceoff: 1000, rolling: 2300, clash: 3500, fall: 4400, verdict: 5600 }
+/** How long other players' screens keep the verdict up before closing on their own. */
+const VERDICT_HOLD = 3800
 
 function clearBattleTimers() {
   battleTimers.forEach(timer => { window.clearTimeout(timer); window.clearInterval(timer) })
@@ -1186,46 +1190,185 @@ function randomFace() {
   return 1 + Math.floor(Math.random() * 6)
 }
 
+/** Who fought whom, where, and which side (if any) this screen is on. */
+function battleScene(log) {
+  const parties = game.value?.parties || []
+  const attackerParty = parties.find(party => party.id === log.attackerId)
+  const defenderParty = parties.find(party => party.id === log.defenderId)
+  const stronghold = log.captured !== null && log.captured !== undefined
+  const city = stronghold ? (game.value?.objectives || []).find(item => item.id === log.defenderId) : null
+  const attackerTeam = attackerParty?.team || ''
+  const defenderTeam = defenderParty?.team || (attackerTeam === 'Free Peoples' ? "Sauron's Forces" : 'Free Peoples')
+  const x = attackerParty?.x ?? defenderParty?.x ?? city?.x ?? null
+  const y = attackerParty?.y ?? defenderParty?.y ?? city?.y ?? null
+  const place = city ? city.name : x !== null ? closestPlace(x, y) : ''
+  const ownTeam = ownParty.value?.team
+  return {
+    x, y, stronghold, place, attackerTeam, defenderTeam,
+    viewer: !ownTeam ? null : ownTeam === attackerTeam ? 'attacker' : ownTeam === defenderTeam ? 'defender' : null,
+  }
+}
+
 function playBattle(log) {
   clearBattleTimers()
+  const sceneId = ++battleSceneCount
+  const scene = battleScene(log)
+  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
   battleOverlay.value = {
     log,
-    phase: 'rolling',
+    scene,
+    phase: 'dive',
     attackerFaces: log.attackerDice.map(randomFace),
     defenderFaces: log.defenderDice.map(randomFace),
+    attackerCount: 0,
+    defenderCount: 0,
   }
-  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-  const step = reduceMotion ? 0 : 420
-  playSound('dice')
-  const tumble = window.setInterval(() => {
+  if (reduceMotion) {
+    finishBattleScene()
+    return
+  }
+  // The camera dives to the battlefield (TV mode already follows the action itself).
+  if (mapWorld.value && scene.x !== null && !tvMode.value) {
+    savedCamera = savedCamera || { zoom: mapZoom.value, pan: { ...mapPan.value } }
+    cameraMoving.value = true
+    focusMapOn(scene.x, scene.y, isCompact.value ? 2.6 : 2.2)
+  }
+  playSound('drums')
+  const at = (ms, step) => battleTimers.push(window.setTimeout(() => { if (battleOverlay.value && battleSceneCount === sceneId) step() }, ms))
+  at(BATTLE_BEATS.faceoff, () => { battleOverlay.value.phase = 'faceoff' })
+  at(BATTLE_BEATS.rolling, () => {
+    battleOverlay.value.phase = 'rolling'
+    playSound('dice')
+    battleTimers.push(window.setInterval(() => {
+      const overlay = battleOverlay.value
+      if (!overlay || overlay.phase !== 'rolling') return
+      overlay.attackerFaces = log.attackerDice.map(randomFace)
+      overlay.defenderFaces = log.defenderDice.map(randomFace)
+    }, 80))
+  })
+  at(BATTLE_BEATS.clash, () => {
     const overlay = battleOverlay.value
-    if (!overlay || overlay.phase !== 'rolling') return
-    overlay.attackerFaces = log.attackerDice.map(randomFace)
-    overlay.defenderFaces = log.defenderDice.map(randomFace)
-  }, 70)
-  battleTimers.push(tumble)
-  battleTimers.push(window.setTimeout(() => {
-    window.clearInterval(tumble)
-    const overlay = battleOverlay.value
-    if (!overlay) return
     overlay.attackerFaces = [...log.attackerDice]
     overlay.defenderFaces = [...log.defenderDice]
-    overlay.phase = 'totals'
+    overlay.phase = 'clash'
     playSound(log.captured === true ? 'horn' : 'clash')
-    battleTimers.push(window.setTimeout(() => {
-      if (!battleOverlay.value) return
-      battleOverlay.value.phase = 'done'
-      // Other players' screens replay the battle, then clear it themselves.
-      if (log.attackerId !== ownParty.value?.id) {
-        battleCloseTimer = window.setTimeout(closeBattle, 5000)
-      }
-    }, 2 * step))
-  }, reduceMotion ? 0 : 950))
+    countUpTotals(log, sceneId)
+  })
+  at(BATTLE_BEATS.fall, () => {
+    battleOverlay.value.phase = 'fall'
+    buzzIfHit(log, scene)
+  })
+  at(BATTLE_BEATS.verdict, () => {
+    if (log.attackerFell || log.defenderFell) playSound('doom')
+    finishBattleScene()
+  })
+}
+
+/** Totals tick up from zero as the dice land. */
+function countUpTotals(log, sceneId) {
+  const started = performance.now()
+  const attackerTotal = sideTotal(log, 'attacker')
+  const defenderTotal = sideTotal(log, 'defender')
+  const tick = window.setInterval(() => {
+    const overlay = battleOverlay.value
+    if (!overlay || battleSceneCount !== sceneId) return
+    const t = Math.min(1, (performance.now() - started) / 650)
+    overlay.attackerCount = Math.round(attackerTotal * t)
+    overlay.defenderCount = Math.round(defenderTotal * t)
+    if (t === 1) window.clearInterval(tick)
+  }, 30)
+  battleTimers.push(tick)
+}
+
+/** On phones, a short buzz when your side takes a loss and a long one when your leader falls. */
+function buzzIfHit(log, scene) {
+  if (!scene.viewer || !navigator.vibrate) return
+  const lost = scene.viewer === 'attacker' ? log.attackerLosses > 0 || log.attackerFell : log.defenderLosses > 0 || log.defenderFell
+  if (!lost) return
+  const fell = scene.viewer === 'attacker' ? log.attackerFell : log.defenderFell
+  try { navigator.vibrate(fell ? [220, 90, 320] : [70, 40, 110]) } catch { /* not allowed */ }
+}
+
+function finishBattleScene() {
+  clearBattleTimers()
+  const overlay = battleOverlay.value
+  if (!overlay) return
+  overlay.attackerFaces = [...overlay.log.attackerDice]
+  overlay.defenderFaces = [...overlay.log.defenderDice]
+  overlay.attackerCount = sideTotal(overlay.log, 'attacker')
+  overlay.defenderCount = sideTotal(overlay.log, 'defender')
+  overlay.phase = 'verdict'
+  // Other players' screens close on their own; the attacker closes it to carry on.
+  if (overlay.log.attackerId !== ownParty.value?.id) battleCloseTimer = window.setTimeout(closeBattle, VERDICT_HOLD)
+}
+
+// Development only (never in a build): replay a battle scene from the console, e.g.
+// __playBattle({ ...game.lastBattle }), to tune the cinematic without waiting for a fight.
+if (import.meta.env.DEV) window.__playBattle = log => playBattle(log)
+// Development only: the live game state and polling switch, to preview end screens.
+if (import.meta.env.DEV) Object.assign(window, { __game: game, __stopPolling: () => stopPolling() })
+
+function skipBattle() {
+  if (battleOverlay.value && battleOverlay.value.phase !== 'verdict') finishBattleScene()
 }
 
 function closeBattle() {
   clearBattleTimers()
   battleOverlay.value = null
+  if (savedCamera && mapWorld.value) {
+    mapZoom.value = savedCamera.zoom
+    mapPan.value = clampMapPan(savedCamera.pan, savedCamera.zoom)
+  }
+  savedCamera = null
+  window.setTimeout(() => { cameraMoving.value = false }, 900)
+}
+
+/** Unit pips for one side: filled before the battle, with the one lost this battle marked. */
+function battlePips(overlay, side) {
+  const log = overlay.log
+  const after = (side === 'attacker' ? log.attackerUnits : log.defenderUnits) ?? 0
+  const losses = side === 'attacker' ? log.attackerLosses : log.defenderLosses
+  const fell = side === 'attacker' ? log.attackerFell : log.defenderFell
+  const captured = side === 'defender' && log.captured === true
+  const before = fell || captured ? after : after + losses
+  const slots = Math.max(before, (side === 'attacker' ? log.attackerInitialUnits : log.defenderInitialUnits) ?? 0, 1)
+  return Array.from({ length: slots }, (_, index) => ({
+    filled: index < before,
+    lost: !fell && !captured && losses > 0 && index === before - 1,
+  }))
+}
+
+function battleSideFell(log, side) {
+  return side === 'attacker' ? log.attackerFell : log.defenderFell || log.captured === true
+}
+
+function battleDieClass(overlay, side) {
+  const classes = [side === 'attacker' ? 'battle-die-attacker' : 'battle-die-defender']
+  if (overlay.phase === 'rolling') classes.push('rolling')
+  if (['fall', 'verdict'].includes(overlay.phase)) classes.push(battleWinner(overlay.log) === side ? 'won' : 'lost')
+  return classes
+}
+
+/** The title card: Victory or Defeat for the sides at the table, a neutral headline for the host. */
+function battleVerdict(overlay) {
+  const { log, scene } = overlay
+  const winner = battleWinner(log)
+  const winnerName = winner === 'attacker' ? log.attacker : log.defender
+  const fallen = log.attackerFell ? log.attacker : log.defenderFell ? log.defender : null
+  let headline
+  if (scene.viewer) {
+    headline = scene.viewer === winner ? 'Victory' : 'Defeat'
+    if (log.captured === true) headline = scene.viewer === 'attacker' ? 'Stronghold taken' : 'Stronghold lost'
+  } else {
+    headline = log.captured === true ? `${log.attacker} takes ${log.defender}` : `${winnerName} prevails`
+  }
+  const where = scene.stronghold ? `The siege of ${scene.place}` : scene.place ? `The battle near ${scene.place}` : 'The battle'
+  return {
+    headline,
+    tone: scene.viewer ? (scene.viewer === winner ? 'won' : 'lost') : 'neutral',
+    subtitle: `${where} · Round ${log.round}`,
+    fallen: fallen ? `${fallen} has fallen.` : '',
+  }
 }
 
 function battleTotal(dice) {
@@ -1240,24 +1383,6 @@ function sideTotal(log, side) {
 
 function battleWinner(log) {
   return sideTotal(log, 'attacker') > sideTotal(log, 'defender') ? 'attacker' : 'defender'
-}
-
-function dieClass(overlay, side) {
-  const classes = [side === 'attacker' ? 'battle-die-attacker' : 'battle-die-defender']
-  if (overlay.phase === 'rolling') classes.push('rolling')
-  if (overlay.phase === 'done') classes.push(battleWinner(overlay.log) === side ? 'won' : 'lost')
-  return classes
-}
-
-/** Army count on screen: the count before the battle until the result is shown. */
-function battleUnits(overlay, side) {
-  const log = overlay.log
-  const after = side === 'attacker' ? log.attackerUnits : log.defenderUnits
-  const fell = side === 'attacker' ? log.attackerFell : log.defenderFell
-  const captured = side === 'defender' && log.captured === true
-  if (overlay.phase === 'done') return fell ? 'Fallen' : captured ? 'Captured' : `${after}`
-  const losses = side === 'attacker' ? log.attackerLosses : log.defenderLosses
-  return `${fell || captured ? after : after + losses}`
 }
 
 function battleOutcome(log) {
@@ -1453,6 +1578,58 @@ watch(() => game.value?.code, async gameCode => {
   }
 }, { immediate: true })
 
+// ---------- Toasts: notices fade on their own, errors linger a little longer ----------
+let noticeTimer = 0
+let errorTimer = 0
+watch(notice, text => {
+  window.clearTimeout(noticeTimer)
+  if (text) noticeTimer = window.setTimeout(() => { notice.value = '' }, 4500)
+})
+watch(error, text => {
+  window.clearTimeout(errorTimer)
+  if (text) errorTimer = window.setTimeout(() => { error.value = '' }, 8000)
+})
+
+// ---------- Victory screen: the end of the war, shown once a game is won ----------
+const victoryDismissed = ref('')
+const victoryScreen = computed(() => {
+  const current = game.value
+  if (!current?.winner || battleOverlay.value || victoryDismissed.value === current.code) return null
+  if (!['campaign', 'character'].includes(currentView.value)) return null
+  const winner = current.winner
+  const ownTeam = ownParty.value?.team
+  const freeWon = winner === 'Free Peoples'
+  const how = current.ringHolder === 'destroyed'
+    ? 'The Ring is unmade in the fires of Mount Doom.'
+    : current.ringHolder === 'sauron'
+      ? 'The Ring-bearer has fallen and the Ring is seized. Darkness covers Middle-earth.'
+      : 'Every stronghold of the Free Peoples has fallen to the Shadow.'
+  return {
+    headline: ownTeam ? (ownTeam === winner ? 'Victory' : 'Defeat') : freeWon ? 'The Free Peoples triumph' : 'Sauron’s Forces triumph',
+    tone: (ownTeam ? ownTeam === winner : freeWon) ? 'won' : 'lost',
+    how,
+    heroes: current.parties.filter(party => party.team === winner),
+    rounds: current.round,
+    battles: current.lastBattle?.id ?? 0,
+    held: current.objectives.filter(city => city.owner === winner).length,
+    total: current.objectives.length,
+  }
+})
+watch(() => victoryScreen.value?.tone, tone => {
+  if (tone) playSound(tone === 'won' ? 'victory' : 'doom')
+})
+
+/** Drifting embers for the battle and victory scenes: spread evenly, each on its own rhythm. */
+function emberStyle(n) {
+  return {
+    '--x': `${(n * 37) % 100}%`,
+    '--s': `${2 + (n % 3)}px`,
+    '--d': `${5 + (n % 5) * 1.1}s`,
+    '--delay': `${-((n * 0.73) % 6).toFixed(2)}s`,
+    '--drift': `${((n * 29) % 60) - 30}px`,
+  }
+}
+
 // ---------- "While you were away": events since this seat's last turn ended ----------
 const awayRecap = ref(null)
 function recapStorageKey() {
@@ -1527,6 +1704,12 @@ watch(isMyTurn, (mine, wasMine) => {
     const seen = readRecapMark()
     const events = current.events.slice(Number.isFinite(seen) && seen > 0 ? seen : current.events.length)
     awayRecap.value = events.length ? buildAwayRecap(events) : null
+    if (awayRecap.value) {
+      playSound('chime')
+      if (isCompact.value) {
+        try { navigator.vibrate?.(60) } catch { /* not allowed */ }
+      }
+    }
   } else if (!mine && wasMine) {
     writeRecapMark(current.events.length)
     awayRecap.value = null
@@ -1626,6 +1809,13 @@ const sounds = {
     tone(audio, out, { type: 'sawtooth', freq: 110, to: 55, at: now, attack: 0.2, decay: 2.2, peak: 0.2 })
     tone(audio, out, { type: 'sine', freq: 130.8, to: 65, at: now + 0.1, attack: 0.2, decay: 2.0, peak: 0.2 })
   },
+  // Three low drum beats as a battle begins.
+  drums(audio, out, now) {
+    [0, 0.32, 0.64].forEach((offset, index) => {
+      tone(audio, out, { freq: index === 2 ? 70 : 82, to: 45, at: now + offset, attack: 0.005, decay: 0.42, peak: index === 2 ? 0.55 : 0.4 })
+      noise(audio, out, { at: now + offset, seconds: 0.08, freq: 180, type: 'lowpass', q: 0.8, peak: 0.25 })
+    })
+  },
   chime(audio, out, now) {
     tone(audio, out, { freq: 880, at: now, decay: 0.5, peak: 0.15 })
     tone(audio, out, { freq: 1318.5, at: now + 0.09, decay: 0.6, peak: 0.12 })
@@ -1673,8 +1863,25 @@ function followActiveParty() {
   if (!party || party.x === null || party.x === undefined) resetMapView()
   else focusMapOn(party.x, party.y, 2)
 }
+// On phones the camera glides to whichever party is taking its turn, and follows it as it moves.
+// It stays put while you pick a destination, drag the map, or watch a battle.
+let glideTimer = 0
+function glideCamera(x, y) {
+  cameraMoving.value = true
+  focusMapOn(x, y, Math.max(mapZoom.value, 1.3))
+  window.clearTimeout(glideTimer)
+  glideTimer = window.setTimeout(() => { if (!battleOverlay.value) cameraMoving.value = false }, 950)
+}
 watch(() => [activeParty.value?.id, activeParty.value?.x, activeParty.value?.y], () => {
-  if (tvMode.value) followActiveParty()
+  if (tvMode.value) {
+    followActiveParty()
+    return
+  }
+  if (!isCompact.value || battleOverlay.value || movementMode.value || mapPointers.size) return
+  if (!['campaign', 'character'].includes(currentView.value)) return
+  const party = activeParty.value
+  if (!party || party.x === null || party.x === undefined) return
+  requestAnimationFrame(() => glideCamera(party.x, party.y))
 })
 
 onMounted(async () => {
@@ -1710,7 +1917,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="game-app" :class="{ 'tv-mode': tvMode }">
+  <main class="game-app" :class="{ 'tv-mode': tvMode, 'camera-move': cameraMoving }">
     <TableTalk v-if="game && currentSeat && game.chatMode && game.chatMode !== 'off'
         && ['lobby', 'campaign', 'character'].includes(currentView)"
       :key="`${game.code}:${currentSeat}`" :api-base="`/api/games/${game.code}`" :seat="currentSeat"
@@ -1781,51 +1988,93 @@ onBeforeUnmount(() => {
       </section>
     </div>
 
-    <div v-if="battleOverlay" class="battle-overlay" role="dialog" aria-modal="false" aria-label="Battle">
-      <div class="battle-card">
-        <p class="battle-card-title">BATTLE · ROUND {{ battleOverlay.log.round }}</p>
-        <div class="battle-card-sides">
-          <div class="battle-card-side">
-            <strong>{{ battleOverlay.log.attacker }}</strong>
-            <small>attacking</small>
-            <span class="battle-card-army">Army {{ battleUnits(battleOverlay, 'attacker') }} / {{ battleOverlay.log.attackerInitialUnits }}</span>
-            <div class="battle-card-dice">
-              <i v-for="(face, index) in battleOverlay.attackerFaces" :key="`a${index}`" class="battle-die"
-                :class="dieClass(battleOverlay, 'attacker')">{{ face }}</i>
-            </div>
-            <span class="battle-card-total" :class="{ hidden: battleOverlay.phase === 'rolling' }">Total {{ sideTotal(battleOverlay.log, 'attacker') }}</span>
+    <div v-if="battleOverlay" class="cine-battle" :class="[`phase-${battleOverlay.phase}`, { siege: battleOverlay.scene.stronghold }]"
+      role="dialog" aria-modal="false" aria-label="Battle" @click="skipBattle">
+      <div class="cine-bar cine-bar-top" aria-hidden="true"></div>
+      <div class="cine-bar cine-bar-bottom" aria-hidden="true"></div>
+      <div class="cine-embers" aria-hidden="true"><i v-for="n in 18" :key="n" :style="emberStyle(n)"></i></div>
+      <i class="cine-flash" aria-hidden="true"></i>
+      <p class="cine-title">
+        {{ battleOverlay.scene.stronghold ? 'The siege of' : 'Battle near' }} {{ battleOverlay.scene.place || 'the wilds' }}
+        <small>Round {{ battleOverlay.log.round }}</small>
+      </p>
+      <div class="cine-stage">
+        <section v-for="side in ['attacker', 'defender']" :key="side" class="cine-side" :class="[side,
+          ownerClass(side === 'attacker' ? battleOverlay.scene.attackerTeam : battleOverlay.scene.defenderTeam),
+          { fallen: ['fall', 'verdict'].includes(battleOverlay.phase) && battleSideFell(battleOverlay.log, side),
+            winner: ['fall', 'verdict'].includes(battleOverlay.phase) && battleWinner(battleOverlay.log) === side }]">
+          <div class="cine-portrait">
+            <svg v-if="side === 'defender' && battleOverlay.scene.stronghold" viewBox="0 0 20 20" aria-hidden="true">
+              <path class="keep" d="M2 19V8h3V5h2.5v3h2V3h1v5h2V5H15v3h3v11h-6v-4a2 2 0 0 0-4 0v4z" />
+            </svg>
+            <img v-else-if="hasPortrait(side === 'attacker' ? battleOverlay.log.attacker : battleOverlay.log.defender)" class="portrait"
+              :src="portraitUrl(side === 'attacker' ? battleOverlay.log.attacker : battleOverlay.log.defender)" alt=""
+              @error="markPortraitMissing(side === 'attacker' ? battleOverlay.log.attacker : battleOverlay.log.defender)" />
+            <span v-else>{{ (side === 'attacker' ? battleOverlay.log.attacker : battleOverlay.log.defender)[0] }}</span>
           </div>
-          <span class="battle-card-vs">vs</span>
-          <div class="battle-card-side">
-            <strong>{{ battleOverlay.log.defender }}</strong>
-            <small>defending</small>
-            <span class="battle-card-army">{{ battleOverlay.log.captured === null || battleOverlay.log.captured === undefined ? 'Army' : 'Garrison' }} {{ battleUnits(battleOverlay, 'defender') }} / {{ battleOverlay.log.defenderInitialUnits ?? 0 }}</span>
-            <div class="battle-card-dice">
-              <i v-for="(face, index) in battleOverlay.defenderFaces" :key="`d${index}`" class="battle-die"
-                :class="dieClass(battleOverlay, 'defender')">{{ face }}</i>
-            </div>
-            <span class="battle-card-total" :class="{ hidden: battleOverlay.phase === 'rolling' }">Total {{ sideTotal(battleOverlay.log, 'defender') }}</span>
+          <strong class="cine-name">{{ side === 'attacker' ? battleOverlay.log.attacker : battleOverlay.log.defender }}</strong>
+          <small class="cine-role">{{ side === 'attacker' ? 'Attacking' : battleOverlay.scene.stronghold ? 'Garrison' : 'Defending' }}</small>
+          <div class="cine-pips" aria-hidden="true">
+            <i v-for="(pip, index) in battlePips(battleOverlay, side)" :key="index" :class="{ filled: pip.filled, lost: pip.lost }">
+              <b v-if="pip.lost">−1</b>
+            </i>
           </div>
-        </div>
-        <p class="battle-card-result" aria-live="polite">
-          {{ battleOverlay.phase === 'done' ? battleOutcome(battleOverlay.log) : battleOverlay.phase === 'rolling' ? 'Rolling…' : 'Adding up…' }}
-        </p>
-        <div v-if="battleOverlay.phase === 'done'" class="battle-card-actions">
-          <button class="action-button" type="button" @click="closeBattle">Close</button>
-        </div>
+          <div class="cine-dice">
+            <i v-for="(face, index) in (side === 'attacker' ? battleOverlay.attackerFaces : battleOverlay.defenderFaces)" :key="index"
+              class="battle-die" :class="battleDieClass(battleOverlay, side)" :style="{ '--i': index }">{{ face }}</i>
+          </div>
+          <span class="cine-total">{{ side === 'attacker' ? battleOverlay.attackerCount : battleOverlay.defenderCount }}</span>
+        </section>
+        <div class="cine-vs" aria-hidden="true"><span>VS</span><i class="cine-burst"></i><i class="cine-wave"></i><i class="cine-slash"></i></div>
+      </div>
+      <div v-if="battleOverlay.phase === 'verdict'" class="cine-verdict" :class="battleVerdict(battleOverlay).tone" @click.stop>
+        <h2>{{ battleVerdict(battleOverlay).headline }}</h2>
+        <p class="cine-verdict-sub">{{ battleVerdict(battleOverlay).subtitle }}</p>
+        <p v-if="battleVerdict(battleOverlay).fallen" class="cine-verdict-fallen">{{ battleVerdict(battleOverlay).fallen }}</p>
+        <p class="cine-verdict-score" aria-live="polite">{{ battleOutcome(battleOverlay.log) }}</p>
+        <button class="action-button" type="button" @click="closeBattle">Close</button>
+      </div>
+      <p v-else class="cine-skip">Click to skip</p>
+    </div>
+
+    <div class="toasts">
+      <div v-if="error" class="toast toast-error" role="alert">
+        <span>{{ error }}</span>
+        <button type="button" aria-label="Dismiss error" @click="error = ''">×</button>
+      </div>
+      <div v-if="notice" class="toast" role="status">
+        <span>{{ notice }}</span>
+        <button type="button" aria-label="Dismiss message" @click="notice = ''">×</button>
       </div>
     </div>
 
-    <div v-if="error" class="game-message error-message" role="alert">
-      {{ error }}
-      <button type="button" aria-label="Dismiss error" @click="error = ''">×</button>
-    </div>
-    <div v-if="notice" class="game-message notice-message" role="status">
-      {{ notice }}
-      <button type="button" aria-label="Dismiss message" @click="notice = ''">×</button>
-    </div>
-    <div v-if="game?.winner" class="victory-banner" role="status">
-      {{ game.winner }} win{{ game.winner === 'Free Peoples' ? '' : 's' }} the campaign.
+    <div v-if="victoryScreen" class="cine-victory" :class="victoryScreen.tone" role="dialog" aria-label="The war is over">
+      <div class="cine-bar cine-bar-top" aria-hidden="true"></div>
+      <div class="cine-bar cine-bar-bottom" aria-hidden="true"></div>
+      <div class="cine-embers" aria-hidden="true"><i v-for="n in 26" :key="n" :style="emberStyle(n)"></i></div>
+      <div class="cine-victory-card">
+        <p class="cine-victory-eyebrow">The war is over · Round {{ victoryScreen.rounds }}</p>
+        <h2>{{ victoryScreen.headline }}</h2>
+        <p class="cine-victory-how">{{ victoryScreen.how }}</p>
+        <div class="cine-victory-heroes">
+          <figure v-for="hero in victoryScreen.heroes" :key="hero.id" :class="{ fallen: !hero.alive }">
+            <span class="cine-victory-portrait" :class="ownerClass(hero.team)">
+              <img v-if="hasPortrait(hero.name)" class="portrait" :src="portraitUrl(hero.name)" alt="" @error="markPortraitMissing(hero.name)" />
+              <template v-else>{{ hero.name[0] }}</template>
+            </span>
+            <figcaption>{{ hero.name }}<small>{{ hero.alive ? hero.army : 'Fallen' }}</small></figcaption>
+          </figure>
+        </div>
+        <dl class="cine-victory-stats">
+          <div><dt>Rounds</dt><dd>{{ victoryScreen.rounds }}</dd></div>
+          <div><dt>Battles</dt><dd>{{ victoryScreen.battles }}</dd></div>
+          <div><dt>Strongholds held</dt><dd>{{ victoryScreen.held }} / {{ victoryScreen.total }}</dd></div>
+        </dl>
+        <div class="cine-victory-actions">
+          <button class="gold-button" type="button" @click="victoryDismissed = game.code">View the map</button>
+          <button class="action-button" type="button" @click="backHome">Back to home</button>
+        </div>
+      </div>
     </div>
 
     <section v-if="currentView === 'home'" class="welcome-screen">
@@ -2190,25 +2439,6 @@ onBeforeUnmount(() => {
             <span>Opponent positions hidden when concealed</span>
             <span class="map-pan-hint">Drag to pan · Zoom to inspect smaller locations</span>
           </div>
-          <section v-if="ownParty?.id === 'frodo' && game.ringHolder === 'frodo'"
-            class="ring-action-strip" aria-label="Ring objective">
-            <div>
-              <strong>THE RING</strong>
-              <span v-if="atMountDoom">
-                {{ isMyTurn
-                  ? `${ownParty.name} can destroy the Ring now. Each opponent on Mount Doom first fights ${ownParty.name} once.`
-                  : `The Ring action is available on ${ownParty.name}’s turn.` }}
-              </span>
-              <span v-else>
-                Move {{ ownParty.name }} onto Mount Doom (the ⌁ marker) to unlock the Ring action<template
-                  v-if="milesFromMountDoom !== null"> · about {{ Math.round(milesFromMountDoom) }} miles away</template>.
-              </span>
-            </div>
-            <button class="action-button danger-button" type="button"
-              :disabled="isSubmitting || !canDestroyRing" @click="destroyRing">
-              Destroy the Ring
-            </button>
-          </section>
           <section v-if="game.lastBattle" class="last-battle" aria-label="Last battle">
             <strong>LAST BATTLE · ROUND {{ game.lastBattle.round }}</strong>
             <div class="battle-sides">
@@ -2311,6 +2541,22 @@ onBeforeUnmount(() => {
               <div><dt>DEFENSE</dt><dd>{{ defenseDice(ownParty) }} {{ defenseDice(ownParty) === 1 ? 'die' : 'dice' }}</dd></div>
               <div v-if="['frodo', 'sauron'].includes(ownParty.id)"><dt>RING</dt><dd>{{ game.ringHolder === 'frodo' ? `With ${ringBearerName}` : game.ringHolder === 'destroyed' ? 'Destroyed' : 'Captured by Sauron' }}</dd></div>
             </dl>
+            <section v-if="ownParty.id === 'frodo' && game.ringHolder === 'frodo'" class="ring-panel" aria-label="The Ring">
+              <p class="attack-title">THE RING</p>
+              <p class="ring-panel-hint">
+                <template v-if="atMountDoom">
+                  {{ isMyTurn
+                    ? `${ownParty.name} can destroy the Ring now. Each opponent on Mount Doom first fights ${ownParty.name} once.`
+                    : `The Ring action is available on ${ownParty.name}’s turn.` }}
+                </template>
+                <template v-else>
+                  Move {{ ownParty.name }} onto Mount Doom (the ⌁ marker) to unlock the Ring action<template
+                    v-if="milesFromMountDoom !== null"> · about {{ Math.round(milesFromMountDoom) }} miles away</template>.
+                </template>
+              </p>
+              <button class="action-button danger-button" type="button"
+                :disabled="isSubmitting || !canDestroyRing" @click="destroyRing">🔥　Destroy the Ring</button>
+            </section>
             <div v-if="isMyTurn" class="character-actions">
               <button v-if="!movementMode" class="gold-button" type="button" :disabled="!canMove || isSubmitting" @click="startMove">➜　Move</button>
               <template v-else>
@@ -2573,9 +2819,13 @@ onBeforeUnmount(() => {
 .recent-events p:not(.eyebrow) { margin: 3px 0; }
 .game-map-panel { min-width: 0; display: flex; flex-direction: column; background: #131f24; }
 .campaign-mobile-heading { display: none; }
-.play-map-stage { flex: 1; display: grid; place-items: center; touch-action: none; user-select: none; }
+/* The stage takes whatever height is left after the footer, Ring strip and last battle (which
+   keep their size), and the map fits inside it by width and height, so nothing below it is
+   ever pushed off a laptop screen. */
+.play-map-stage { flex: 1; min-height: 0; overflow: hidden; container-type: size; display: grid; place-items: center; touch-action: none; user-select: none; }
+.map-footer, .last-battle { flex: none; }
 .play-map-stage.move-mode { cursor: crosshair; }
-.play-map-world { width: min(100%,1600px); cursor: inherit; transform-origin: center; }
+.play-map-world { width: min(100cqw, 200cqh, 1600px); cursor: inherit; transform-origin: center; }
 .play-map-world.gesturing { will-change: transform; }
 .play-map-world img { pointer-events: none; }
 .play-map-world > img.map-hd-tile { position: absolute; max-width: none; user-select: none; }
@@ -2594,11 +2844,6 @@ onBeforeUnmount(() => {
 .map-footer { display: flex; justify-content: space-between; gap: 10px; padding: 10px 14px; border-top: 1px solid #2b3b40; color: #a2b0a7; font-size: 9px; }
 .map-footer b { margin-left: 5px; color: #d8c17c; }
 .map-pan-hint { display: none; }
-.ring-action-strip { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 13px; border-top: 1px solid #6b5140; background: #2a2420; }
-.ring-action-strip>div { display: grid; gap: 3px; }
-.ring-action-strip strong { color: #e5cb7e; font-size: 9px; letter-spacing: 1px; }
-.ring-action-strip span { color: #c4c6b5; font-size: 9px; }
-.ring-action-strip .action-button { width: auto; min-width: 180px; padding: 0 12px; }
 .last-battle { display: grid; gap: 6px; padding: 9px 13px; border-top: 1px solid #2b3b40; background: #172529; color: #c4c6b5; font-size: 9px; }
 .last-battle>strong { color: var(--gold); letter-spacing: 1px; }
 .battle-sides { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -3040,13 +3285,6 @@ onBeforeUnmount(() => {
 .map-instruction { border-color: var(--cine-line-strong); border-radius: 20px; background: var(--cine-glass); color: var(--cine-gold-hi); font-family: var(--cine-title); letter-spacing: 1px; }
 .map-footer { border-top-color: var(--cine-line); background: #08070a; color: var(--cine-dim); }
 .map-footer b { color: var(--cine-gold); }
-.ring-action-strip {
-  border-top: 1px solid rgba(224,112,60,.45);
-  background: linear-gradient(90deg, #2a0e07, #160a08 50%, #0c0a0d);
-  box-shadow: inset 0 10px 30px rgba(224,112,60,.08);
-}
-.ring-action-strip strong { color: #ffc08f; font-family: var(--cine-title); letter-spacing: 2.4px; text-shadow: 0 0 12px var(--cine-ember-glow); }
-.ring-action-strip span { color: #e3cdbb; }
 .last-battle { border-top-color: var(--cine-line); background: #0d0b0f; color: var(--cine-muted); }
 .last-battle>strong { color: var(--cine-gold); font-family: var(--cine-title); letter-spacing: 2px; }
 .die { background: linear-gradient(#fbf1d6, #dcc99c); color: #241708; box-shadow: inset 0 -2px 0 rgba(0,0,0,.18), 0 1px 3px rgba(0,0,0,.6); }
@@ -3074,6 +3312,169 @@ onBeforeUnmount(() => {
 .battle-button span { color: #e8b8a4; }
 .turn-notice { border-color: var(--cine-line); background: rgba(10,9,12,.7); color: var(--cine-muted); font-family: var(--cine-serif); font-size: 14px; font-style: italic; }
 .ring-warning { border-color: rgba(224,112,60,.45); background: linear-gradient(180deg, rgba(74,28,18,.45), rgba(14,10,12,.9)); color: #f0cbb8; }
+
+/* ---------- Cinematic battle ---------- */
+.game-app.camera-move .play-map-world { transition: transform .9s cubic-bezier(.2,.7,.2,1); }
+.game-app.camera-move .play-map-world.gesturing { transition: none; }
+.cine-battle { position: fixed; inset: 0; z-index: 50; display: grid; grid-template-rows: auto 1fr auto; place-items: center; padding: 11vh 16px; cursor: pointer; overflow: hidden; background: radial-gradient(ellipse at center, transparent 35%, rgba(3,2,4,.55) 100%); transition: background-color .6s; }
+.cine-battle:not(.phase-dive) { background-color: rgba(4,3,5,.72); }
+.cine-bar { position: absolute; left: 0; right: 0; height: 9vh; background: #000; z-index: 1; animation: cine-bar-in .6s cubic-bezier(.2,.7,.2,1) both; }
+.cine-bar-top { top: 0; transform-origin: top; }
+.cine-bar-bottom { bottom: 0; transform-origin: bottom; }
+@keyframes cine-bar-in { from { transform: scaleY(0); } }
+.cine-title { position: relative; z-index: 2; margin: 0; color: var(--cine-gold-hi); font: 700 clamp(18px, 2.6vw, 30px) var(--cine-title); letter-spacing: .18em; text-align: center; text-transform: uppercase; text-shadow: 0 0 24px rgba(0,0,0,.9), 0 0 18px var(--cine-glow); animation: cine-title-in 1s ease-out both; }
+.cine-title small { display: block; margin-top: 4px; color: var(--cine-muted); font: italic 500 15px var(--cine-serif); letter-spacing: .05em; text-transform: none; }
+@keyframes cine-title-in { from { opacity: 0; letter-spacing: .5em; } }
+.cine-stage { position: relative; z-index: 2; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: clamp(12px, 3vw, 48px); width: min(980px, 100%); }
+.cine-side { display: grid; justify-items: center; gap: 8px; min-width: 0; text-align: center; opacity: 0; transition: transform .7s cubic-bezier(.2,.8,.2,1.15), opacity .5s, filter .6s; }
+.cine-side.attacker { transform: translateX(-60vw); }
+.cine-side.defender { grid-column: 3; grid-row: 1; transform: translateX(60vw); }
+.cine-battle:not(.phase-dive) .cine-side { opacity: 1; transform: none; }
+.cine-portrait { width: clamp(70px, 9vw, 118px); aspect-ratio: 1; display: grid; place-items: center; overflow: hidden; border: 3px solid var(--cine-gold); border-radius: 50%; background: radial-gradient(circle at 35% 30%, #4b8f80, #173731); color: #fff3d2; font: 700 34px var(--cine-title); box-shadow: 0 0 0 3px rgba(0,0,0,.7), 0 0 30px rgba(111,179,162,.4); transition: filter .8s, box-shadow .4s; }
+.cine-side.dark .cine-portrait { background: radial-gradient(circle at 35% 30%, #c4583b, #3d1712); box-shadow: 0 0 0 3px rgba(0,0,0,.7), 0 0 30px var(--cine-ember-glow); }
+.cine-portrait svg { width: 62%; }
+.cine-portrait .keep { fill: #2f6d60; stroke: #f4e2b0; stroke-width: 1.4; stroke-linejoin: round; }
+.cine-side.dark .cine-portrait .keep { fill: #a8432c; }
+.cine-side.winner .cine-portrait { box-shadow: 0 0 0 3px var(--cine-gold-hi), 0 0 44px rgba(244,220,156,.6); }
+.cine-side.fallen .cine-portrait { filter: grayscale(1) brightness(.55); box-shadow: 0 0 0 3px #3a3433; }
+.cine-side.fallen.defender.dark .cine-portrait .keep, .siege .cine-side.fallen.defender .cine-portrait .keep { transition: fill .6s .3s; }
+.siege .cine-side.defender.fallen .cine-portrait { filter: none; }
+.siege.phase-verdict .cine-side.defender.fallen .cine-portrait .keep, .siege.phase-fall .cine-side.defender.fallen .cine-portrait .keep { fill: var(--cine-gold); }
+.cine-name { color: #f6e6bd; font: 700 clamp(16px, 2vw, 24px) var(--cine-title); letter-spacing: .06em; }
+.cine-role { color: var(--cine-muted); font: italic 500 15px var(--cine-serif); }
+.cine-pips { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; min-height: 14px; }
+.cine-pips i { position: relative; width: 12px; height: 12px; border: 1.5px solid var(--cine-gold-hi); border-radius: 50%; opacity: .5; }
+.cine-pips i.filled { background: var(--cine-gold-hi); opacity: 1; }
+.cine-pips b { position: absolute; left: 50%; bottom: 100%; color: var(--cine-ember); font: 700 15px var(--cine-title); opacity: 0; transform: translateX(-50%); }
+.phase-fall .cine-pips i.lost, .phase-verdict .cine-pips i.lost { animation: cine-pip-fall .9s ease-in forwards; }
+.phase-fall .cine-pips i.lost b { animation: cine-minus 1.1s ease-out forwards; }
+@keyframes cine-pip-fall { 0% { transform: none; } 30% { transform: translateY(-4px) rotate(-10deg); } 100% { transform: translateY(22px) rotate(70deg); opacity: 0; background: var(--cine-ember); } }
+@keyframes cine-minus { 0% { opacity: 0; } 25% { opacity: 1; } 100% { opacity: 0; transform: translate(-50%, -26px); } }
+.cine-dice { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 260px; min-height: 48px; perspective: 500px; }
+.cine-dice .battle-die { width: 44px; height: 44px; font-size: 24px; opacity: 0; transform: translateY(30px) scale(.6); }
+.phase-rolling .cine-dice .battle-die, .phase-clash .cine-dice .battle-die, .phase-fall .cine-dice .battle-die, .phase-verdict .cine-dice .battle-die { opacity: 1; transform: none; transition: transform .35s calc(var(--i) * 60ms), opacity .25s calc(var(--i) * 60ms); }
+.cine-dice .battle-die.rolling { animation: cine-tumble .5s linear infinite; animation-delay: calc(var(--i) * -90ms); }
+@keyframes cine-tumble { 0% { transform: rotateX(0) rotateY(0); } 50% { transform: rotateX(180deg) rotateY(90deg) translateY(-6px); } 100% { transform: rotateX(360deg) rotateY(180deg); } }
+.phase-clash .cine-side.attacker .battle-die { animation: cine-slam-right .45s cubic-bezier(.3,1.6,.5,1); }
+.phase-clash .cine-side.defender .battle-die { animation: cine-slam-left .45s cubic-bezier(.3,1.6,.5,1); }
+@keyframes cine-slam-right { 40% { transform: translateX(26px) scale(1.15); } }
+@keyframes cine-slam-left { 40% { transform: translateX(-26px) scale(1.15); } }
+.cine-total { min-height: 40px; color: var(--cine-gold-hi); font: 700 clamp(26px, 3.4vw, 40px) var(--cine-title); text-shadow: 0 0 20px var(--cine-glow); opacity: 0; transition: opacity .3s; }
+.phase-clash .cine-total, .phase-fall .cine-total, .phase-verdict .cine-total { opacity: 1; }
+.cine-side:not(.winner) .cine-total { color: #cdbfa3; text-shadow: none; }
+.phase-dive .cine-side .cine-total, .phase-faceoff .cine-side .cine-total, .phase-rolling .cine-side .cine-total { color: var(--cine-gold-hi); }
+.cine-vs { position: relative; grid-column: 2; grid-row: 1; display: grid; place-items: center; width: 70px; height: 70px; }
+.cine-vs span { color: var(--cine-ember); font: 800 clamp(26px, 3vw, 40px) var(--cine-title); text-shadow: 0 0 22px var(--cine-ember-glow); opacity: 0; }
+.cine-battle:not(.phase-dive) .cine-vs span { animation: cine-vs-slam .5s .35s cubic-bezier(.2,1.8,.4,1) both; }
+@keyframes cine-vs-slam { from { opacity: 0; transform: scale(3.2); } to { opacity: 1; transform: none; } }
+.cine-burst { position: absolute; inset: -60px; border-radius: 50%; background: radial-gradient(circle, rgba(255,236,190,.95) 0, rgba(255,170,90,.6) 18%, rgba(224,112,60,.25) 38%, transparent 62%); opacity: 0; pointer-events: none; }
+.phase-clash .cine-burst { animation: cine-burst .6s ease-out; }
+@keyframes cine-burst { 0% { opacity: 0; transform: scale(.2); } 25% { opacity: 1; } 100% { opacity: 0; transform: scale(1.6); } }
+.phase-clash .cine-stage { animation: cine-shake .45s; }
+@keyframes cine-shake { 10%, 90% { transform: translate(-2px, 1px); } 30%, 70% { transform: translate(5px, -3px); } 50% { transform: translate(-6px, 3px); } }
+.phase-verdict .cine-stage { opacity: .28; transition: opacity .5s; }
+.cine-verdict { position: absolute; inset: 0; z-index: 3; width: fit-content; max-width: calc(100% - 32px); height: fit-content; margin: auto; display: grid; justify-items: center; gap: 6px; padding: 18px 34px 20px; border: 1px solid var(--cine-line-strong); border-radius: 6px; background: linear-gradient(180deg, rgba(23,19,26,.96), rgba(10,9,12,.98)); box-shadow: 0 30px 90px rgba(0,0,0,.85); text-align: center; cursor: default; animation: cine-verdict-in .6s cubic-bezier(.2,.9,.2,1.1) both; }
+@keyframes cine-verdict-in { from { opacity: 0; transform: scale(.85) translateY(16px); } }
+.cine-verdict h2 { margin: 0; font: 800 clamp(30px, 4.6vw, 54px)/1 var(--cine-title); letter-spacing: .12em; text-transform: uppercase; background: linear-gradient(180deg, #fff1c4, #e3bd70 55%, #9c7230); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.cine-verdict.lost h2 { background: linear-gradient(180deg, #ffd2bd, #d9643a 55%, #7a2a17); -webkit-background-clip: text; background-clip: text; }
+.cine-verdict-sub { margin: 0; color: #e8dcc0; font: italic 500 18px var(--cine-serif); }
+.cine-verdict-fallen { margin: 0; color: #f0a796; font: 700 14px var(--cine-title); letter-spacing: .08em; }
+.cine-verdict-score { margin: 2px 0 8px; color: var(--cine-muted); font-size: 13px; }
+.cine-verdict .action-button { width: auto; min-width: 150px; padding: 0 18px; }
+.cine-skip { position: relative; z-index: 2; margin: 0; color: var(--cine-dim); font: italic 500 14px var(--cine-serif); }
+.tv-mode .cine-dice .battle-die { width: 60px; height: 60px; font-size: 32px; }
+.tv-mode .cine-portrait { width: 150px; }
+@media (max-width: 760px) {
+  .cine-battle { padding: 9vh 10px; }
+  .cine-stage { gap: 6px; }
+  .cine-vs { width: 40px; }
+  .cine-dice { gap: 5px; }
+  .cine-dice .battle-die { width: 32px; height: 32px; font-size: 18px; }
+  .cine-verdict { padding: 14px 18px 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cine-side { transition: none; }
+}
+
+/* ---------- Toasts (in place of the bars under the header) ---------- */
+.toasts { position: fixed; top: 70px; left: 50%; z-index: 45; display: grid; gap: 6px; width: min(460px, calc(100% - 24px)); transform: translateX(-50%); pointer-events: none; }
+.toast { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 10px 9px 14px; border: 1px solid var(--cine-line-strong); border-radius: 6px; background: var(--cine-glass); color: #eadcb2; font-size: 13px; line-height: 1.4; box-shadow: var(--cine-shadow); backdrop-filter: blur(8px); pointer-events: auto; animation: cine-rise .3s ease-out both; }
+.toast button { flex: none; width: 26px; height: 26px; border: 0; background: none; color: var(--cine-muted); font-size: 18px; cursor: pointer; }
+.toast-error { border-color: #b6502f; background: rgba(42,14,10,.95); color: #ffd6c4; }
+
+/* ---------- Battle: embers, impact flash, slash and shockwave, lunge and knockback ---------- */
+.cine-embers { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+.cine-embers i { position: absolute; bottom: -12px; left: var(--x); width: var(--s); height: var(--s); border-radius: 50%; background: #ffbf7a; box-shadow: 0 0 6px 2px rgba(255,140,60,.55); opacity: 0; animation: cine-ember var(--d) linear var(--delay) infinite; }
+@keyframes cine-ember { 0% { opacity: 0; transform: translate(0, 0); } 12% { opacity: .9; } 85% { opacity: .5; } 100% { opacity: 0; transform: translate(var(--drift), -105vh); } }
+.cine-flash { position: absolute; inset: 0; z-index: 4; background: #fff6dc; opacity: 0; pointer-events: none; }
+.phase-clash .cine-flash { animation: cine-flash .4s ease-out; }
+@keyframes cine-flash { 15% { opacity: .5; } 100% { opacity: 0; } }
+.cine-slash { position: absolute; left: 50%; top: 50%; width: 380px; height: 4px; border-radius: 4px; background: linear-gradient(90deg, transparent, #fffaf0 45%, #ffd28a 55%, transparent); opacity: 0; pointer-events: none; transform: translate(-50%, -50%) rotate(-26deg) scaleX(0); }
+.phase-clash .cine-slash { animation: cine-slash .5s ease-out .04s; }
+@keyframes cine-slash { 0% { opacity: 1; transform: translate(-50%, -50%) rotate(-26deg) scaleX(0); } 55% { opacity: 1; transform: translate(-50%, -50%) rotate(-26deg) scaleX(1); } 100% { opacity: 0; transform: translate(-50%, -50%) rotate(-26deg) scaleX(1.15); } }
+.cine-wave { position: absolute; inset: -6px; border: 3px solid rgba(255,220,160,.85); border-radius: 50%; opacity: 0; pointer-events: none; }
+.phase-clash .cine-wave { animation: cine-wave .75s ease-out; }
+@keyframes cine-wave { from { opacity: 1; transform: scale(.3); } to { opacity: 0; transform: scale(3.4); } }
+.phase-clash .cine-side.attacker .cine-portrait { animation: cine-lunge-right .55s cubic-bezier(.3,1.4,.5,1); }
+.phase-clash .cine-side.defender .cine-portrait { animation: cine-lunge-left .55s cubic-bezier(.3,1.4,.5,1); }
+@keyframes cine-lunge-right { 35% { transform: translateX(46px) scale(1.1); } }
+@keyframes cine-lunge-left { 35% { transform: translateX(-46px) scale(1.1); } }
+.phase-fall .cine-side.attacker:not(.winner) .cine-portrait { animation: cine-knock-left .7s ease-out; }
+.phase-fall .cine-side.defender:not(.winner) .cine-portrait { animation: cine-knock-right .7s ease-out; }
+@keyframes cine-knock-left { 20% { transform: translateX(-30px) rotate(-8deg); box-shadow: 0 0 0 4px #e0703c, 0 0 46px rgba(224,112,60,.95); } }
+@keyframes cine-knock-right { 20% { transform: translateX(30px) rotate(8deg); box-shadow: 0 0 0 4px #e0703c, 0 0 46px rgba(224,112,60,.95); } }
+.phase-fall .cine-dice .battle-die.lost { animation: cine-crumble .6s ease-in forwards; }
+@keyframes cine-crumble { to { opacity: .3; transform: translateY(10px) rotate(-22deg) scale(.82); } }
+@keyframes cine-shake { 10%, 90% { transform: translate(-3px, 2px); } 30%, 70% { transform: translate(8px, -4px); } 50% { transform: translate(-9px, 4px); } }
+.cine-verdict h2 { animation: cine-verdict-title .8s cubic-bezier(.2,.9,.2,1) both; }
+@keyframes cine-verdict-title { from { opacity: 0; letter-spacing: .4em; transform: scale(1.12); } }
+
+/* ---------- Victory screen ---------- */
+.cine-victory { position: fixed; inset: 0; z-index: 55; display: grid; place-items: center; padding: 11vh 16px; overflow-y: auto; background: radial-gradient(ellipse at center, rgba(20,14,8,.86) 0%, rgba(3,2,4,.96) 75%); animation: cine-fade-in .8s ease-out both; }
+.cine-victory.lost { background: radial-gradient(ellipse at center, rgba(34,8,6,.88) 0%, rgba(3,2,4,.97) 75%); }
+@keyframes cine-fade-in { from { opacity: 0; } }
+.cine-victory-card { position: relative; z-index: 2; display: grid; justify-items: center; gap: 10px; width: min(760px, 100%); text-align: center; animation: cine-verdict-in .9s .25s cubic-bezier(.2,.9,.2,1.1) both; }
+.cine-victory-eyebrow { margin: 0; color: var(--cine-muted); font: 700 12px var(--cine-title); letter-spacing: .35em; text-transform: uppercase; }
+.cine-victory h2 { margin: 0; font: 800 clamp(44px, 9vw, 104px)/1 var(--cine-title); letter-spacing: .12em; text-transform: uppercase; background: linear-gradient(180deg, #fff3cc, #e8c172 50%, #9c7230); -webkit-background-clip: text; background-clip: text; color: transparent; filter: drop-shadow(0 4px 30px rgba(217,178,106,.35)); animation: cine-verdict-title 1.4s .3s cubic-bezier(.2,.9,.2,1) both; }
+.cine-victory.lost h2 { background: linear-gradient(180deg, #ffd2bd, #d9643a 50%, #6e2112); -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 4px 30px rgba(224,112,60,.35)); }
+.cine-victory-how { max-width: 560px; margin: 0; color: #eadcbd; font: italic 500 clamp(17px, 2.2vw, 22px)/1.4 var(--cine-serif); }
+.cine-victory-heroes { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin: 10px 0 4px; }
+.cine-victory-heroes figure { display: grid; justify-items: center; gap: 6px; margin: 0; animation: cine-rise .6s ease-out both; }
+.cine-victory-heroes figure:nth-child(2) { animation-delay: .1s; }
+.cine-victory-heroes figure:nth-child(3) { animation-delay: .2s; }
+.cine-victory-heroes figure:nth-child(4) { animation-delay: .3s; }
+.cine-victory-portrait { width: 74px; height: 74px; display: grid; place-items: center; overflow: hidden; border: 2px solid var(--cine-gold); border-radius: 50%; background: radial-gradient(circle at 35% 30%, #4b8f80, #173731); color: #fff3d2; font: 700 26px var(--cine-title); box-shadow: 0 0 0 3px rgba(0,0,0,.6), 0 0 26px rgba(217,178,106,.35); }
+.cine-victory-portrait.dark { background: radial-gradient(circle at 35% 30%, #c4583b, #3d1712); }
+.cine-victory-heroes figure.fallen .cine-victory-portrait { filter: grayscale(1) brightness(.6); box-shadow: 0 0 0 3px rgba(0,0,0,.6); }
+.cine-victory-heroes figcaption { color: #f3e4be; font: 700 13px var(--cine-title); letter-spacing: .06em; }
+.cine-victory-heroes figcaption small { display: block; color: var(--cine-muted); font: italic 500 13px var(--cine-serif); letter-spacing: 0; }
+.cine-victory-stats { display: flex; gap: 0; margin: 4px 0 8px; border: 1px solid var(--cine-line); border-radius: 6px; background: rgba(6,5,8,.6); }
+.cine-victory-stats div { padding: 8px 18px; }
+.cine-victory-stats div + div { border-left: 1px solid var(--cine-line); }
+.cine-victory-stats dt { color: var(--cine-dim); font: 700 10px var(--cine-title); letter-spacing: .18em; text-transform: uppercase; }
+.cine-victory-stats dd { margin: 2px 0 0; color: var(--cine-gold-hi); font: 700 22px var(--cine-title); }
+.cine-victory-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.cine-victory-actions button { width: auto; min-width: 170px; min-height: 44px; padding: 0 20px; }
+@media (max-width: 760px) {
+  .toasts { top: 60px; }
+  .cine-victory { padding: 8vh 12px; }
+  .cine-victory-portrait { width: 56px; height: 56px; }
+  .cine-victory-stats div { padding: 6px 10px; }
+  /* The map's size containment is only for laptop-height fitting; on phones the map is sized by
+     height, and containment would trap the recap sheet below inside the map. */
+  .play-map-stage { container-type: normal; }
+  /* "While you were away" on phones: a solid sheet from the bottom that dims everything else. */
+  .game-app .away-recap { position: fixed; top: auto; left: 0; right: 0; bottom: 0; z-index: 36; width: 100%; max-height: 74dvh; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: 16px 16px 0 0; background: #141117; box-shadow: 0 0 0 100vmax rgba(3,2,4,.62), 0 -12px 40px rgba(0,0,0,.6); transform: none; animation: recap-sheet-in .4s cubic-bezier(.2,.8,.2,1) both; }
+  .game-app .away-recap header strong { font-size: 16px; }
+  .game-app .away-recap .gold-button { min-height: 46px; }
+}
+@keyframes recap-sheet-in { from { transform: translateY(100%); } }
+
+/* The Ring, in the character panel */
+.ring-panel { display: grid; gap: 7px; margin: 0 0 12px; padding: 10px; border: 1px solid rgba(224,112,60,.45); border-radius: 7px; background: linear-gradient(180deg, rgba(74,28,18,.5), rgba(14,10,12,.95)); box-shadow: inset 0 10px 30px rgba(224,112,60,.06); }
+.ring-panel .attack-title { margin: 0; color: #ffc08f; text-shadow: 0 0 12px var(--cine-ember-glow); }
+.ring-panel-hint { margin: 0; color: #e3cdbb; font-size: 11px; line-height: 1.45; }
+.ring-panel .action-button { width: 100%; min-height: 40px; }
 
 /* ---------- Dialogs ---------- */
 .battle-overlay, .rules-backdrop { background: radial-gradient(circle at 50% 45%, rgba(20,10,6,.55), rgba(3,2,4,.88)); backdrop-filter: blur(3px); }
@@ -3165,7 +3566,7 @@ onBeforeUnmount(() => {
   .campaign-mobile-heading span { overflow: hidden; color: #d2dcd3; text-overflow: ellipsis; white-space: nowrap; }
   /* Phones: the map fills the screen above a compact action dock. */
   .game-map-panel { flex: 1 1 auto; min-height: 0; }
-  .campaign-mobile-heading, .map-footer, .ring-action-strip, .last-battle, .character-sidebar, .player-bottom-nav { display: none !important; }
+  .campaign-mobile-heading, .map-footer, .last-battle, .character-sidebar, .player-bottom-nav { display: none !important; }
   .game-topbar-title, .map-editor-link { display: none; }
   .play-map-stage { position: relative; min-height: 0; display: block; overflow: hidden; overscroll-behavior: contain; touch-action: none; }
   /* The map is as tall as the stage (twice as wide), centered; drag sideways to pan. */
@@ -3219,8 +3620,6 @@ onBeforeUnmount(() => {
   .character-actions .gold-button,.action-button { min-height: 42px; font-size: 10px; }
   .character-actions .move-preview,.character-actions .attack-title { grid-column: 1 / -1; }
   .move-preview .gold-button { grid-column: auto; }
-  .ring-action-strip { align-items: stretch; flex-direction: column; gap: 8px; padding: 8px 10px; }
-  .ring-action-strip .action-button { width: 100%; min-width: 0; }
   .ring-warning,.turn-notice { margin: 8px 0; padding: 8px; font-size: 9px; }
   .player-bottom-nav { min-height: 53px; display: flex; flex: none; border-top: 1px solid #314247; background: #111e23; padding-bottom: env(safe-area-inset-bottom); }
   .player-bottom-nav button { flex: 1; border: 0; background: transparent; color: #a8b7ae; font: 600 11px 'DM Sans',sans-serif; }

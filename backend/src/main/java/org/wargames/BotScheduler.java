@@ -31,10 +31,10 @@ public class BotScheduler {
     private static final Map<String, ReentrantLock> LOCKS = new ConcurrentHashMap<>();
 
     /**
-     * Extra pause after a battle: screens first finish the attacker's march, then roll the dice
-     * and leave the result up for a few seconds.
+     * Extra pause after a battle: screens first finish the attacker's march, then play the battle
+     * scene (about six seconds) and leave the verdict up for a few more.
      */
-    static final long BATTLE_DELAY_MS = 6000;
+    static final long BATTLE_DELAY_MS = 7500;
 
     private record Pending(long dueAt, Consumer<String> turn) {}
 
