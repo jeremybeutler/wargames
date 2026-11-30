@@ -35,6 +35,18 @@ final class WarBot {
         void attack(Room room, Party party, String targetId);
         void destroyRing(Room room, Party ringBearer);
         void endTurn(Room room);
+
+        default void useAbility(Room room, Party party) {
+            GameSessionController.applyAbility(room, party);
+        }
+
+        default void wearRing(Room room, Party ringBearer) {
+            GameSessionController.applyWearRing(room, ringBearer);
+        }
+
+        default void rest(Room room, Party ringBearer) {
+            GameSessionController.applyRest(room, ringBearer);
+        }
     }
 
     static final String EASY = "easy";
@@ -62,6 +74,9 @@ final class WarBot {
     private void play() {
         try {
             if (destroyRingIfReady()) return;
+            useStandingAbility();
+            if (restIfWeary()) return;
+            wearRingIfThreatened();
             if (attackHereIfWorthIt()) {
                 finish();
                 return;
@@ -117,6 +132,54 @@ final class WarBot {
         return true;
     }
 
+    // ------------------------------------------------------------------ abilities and the burden
+
+    private boolean abilityReady(String... keys) {
+        Heroes.Ability ability = Heroes.of(bot);
+        if (ability == null || !ability.active() || bot.abilityUsed) return false;
+        for (String key : keys) if (key.equals(ability.key())) return true;
+        return false;
+    }
+
+    /** Abilities that don't wait for a fight. */
+    private void useStandingAbility() {
+        boolean use = false;
+        if (abilityReady(Heroes.RALLY)) use = bot.units < bot.initialUnits;
+        else if (abilityReady(Heroes.MIRROR)) use = room.round >= 2 && enemies().stream().anyMatch(party -> party.hidden);
+        else if (abilityReady(Heroes.EYE)) {
+            Party bearer = GameSessionController.ringBearer(room);
+            use = bearer != null && bearer.hidden && room.round >= 3;
+        }
+        if (use && stillMyTurn()) actions.useAbility(room, bot);
+    }
+
+    /** Readies a charge-type ability just before an attack. */
+    private void readyChargeForAttack() {
+        if (abilityReady(Heroes.CHARGE, Heroes.DEAD, Heroes.VOICE) && (hard || random.nextBoolean())) {
+            actions.useAbility(room, bot);
+        }
+    }
+
+    /** A weary Ring-bearer on a friendly stronghold rests to ease the burden. */
+    private boolean restIfWeary() {
+        if (!isRingBearer() || bot.moved || bot.attacked || !stillMyTurn()) return false;
+        if (room.corruption < (hard ? 8 : 10)) return false;
+        boolean safe = room.objectives.stream().anyMatch(city -> city.owner.equals(bot.team)
+            && GameSessionController.sameLocation(bot.x, bot.y, city.x, city.y));
+        if (!safe) return false;
+        actions.rest(room, bot);
+        return true;
+    }
+
+    /** The Ring-bearer slips on the Ring when enemies it can see are within a march. */
+    private void wearRingIfThreatened() {
+        if (!isRingBearer() || bot.ringWorn || bot.attacked || !stillMyTurn()) return;
+        if (room.corruption >= (hard ? 8 : 10)) return;
+        boolean threatened = visibleEnemies().stream()
+            .anyMatch(enemy -> mapDistance(bot.x, bot.y, enemy.x, enemy.y) < ENEMY_REACH);
+        if (threatened && (hard || random.nextDouble() < 0.6)) actions.wearRing(room, bot);
+    }
+
     // ------------------------------------------------------------------ fighting
 
     private List<Party> enemies() {
@@ -136,6 +199,7 @@ final class WarBot {
         if (defender != null) {
             double odds = winOdds(Battle.dice(bot), bot.attackBoost, Battle.dice(defender), defenseModifier(defender));
             if (odds < threshold(defender)) return false;
+            readyChargeForAttack();
             actions.attack(room, bot, defender.id);
             return true;
         }
@@ -145,6 +209,7 @@ final class WarBot {
         if (stronghold == null) return false;
         double odds = winOdds(Battle.dice(bot), bot.attackBoost, Battle.dice(stronghold), 0);
         if (odds < threshold(null) && !(stronghold.units == 0 && odds > 0.3)) return false;
+        readyChargeForAttack();
         actions.attack(room, bot, stronghold.id);
         return true;
     }

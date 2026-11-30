@@ -335,11 +335,6 @@ const contactTargets = computed(() => {
 })
 const canMove = computed(() =>
   isMyTurn.value && !ownParty.value.moved && !ownParty.value.attacked)
-const lastBattleSummary = computed(() => {
-  const battle = game.value?.lastBattle
-  if (!battle) return ''
-  return battleOutcome(battle)
-})
 
 /** A stronghold's garrison, e.g. "4 / 6"; older saved games have none. */
 function garrison(city) {
@@ -361,6 +356,103 @@ const milesFromMountDoom = computed(() => {
 const canDestroyRing = computed(() =>
   Boolean(ownParty.value?.id === 'frodo' && game.value?.ringHolder === 'frodo'
     && atMountDoom.value && isMyTurn.value && !game.value.winner))
+
+// ---------- The Ring's burden and heroes' abilities ----------
+const EYE_LABELS = ['The Eye sleeps', 'The Eye glances', 'The Eye stirs', 'The Eye has found him']
+const burden = computed(() => {
+  const current = game.value
+  if (!current || current.status !== 'campaign' || current.ringHolder !== 'frodo') return null
+  const value = current.corruption ?? 0
+  const max = current.burdenMax ?? 12
+  const level = value >= max ? 3 : value >= 9 ? 2 : value >= 6 ? 1 : 0
+  return { value, max, level, label: EYE_LABELS[level] }
+})
+function burdenPipClass(n) {
+  return { lit: n <= (burden.value?.value ?? 0), warn: n >= 6 && n < 9, danger: n >= 9, mark: [6, 9, 12].includes(n) }
+}
+const isRingBearer = computed(() =>
+  Boolean(ownParty.value?.id === 'frodo' && ownParty.value.alive && game.value?.ringHolder === 'frodo'))
+const canWearRing = computed(() =>
+  isRingBearer.value && isMyTurn.value && !ownParty.value.ringWorn && !ownParty.value.attacked
+    && (game.value.corruption ?? 0) < (game.value.burdenMax ?? 12))
+const onFriendlyStronghold = computed(() => {
+  const party = ownParty.value
+  if (!party || party.x === null || party.x === undefined) return false
+  return game.value.objectives.some(city => city.owner === party.team && Math.hypot(city.x - party.x, city.y - party.y) < 0.5)
+})
+const canRest = computed(() =>
+  isRingBearer.value && isMyTurn.value && !ownParty.value.moved && !ownParty.value.attacked
+    && onFriendlyStronghold.value && (game.value.corruption ?? 0) > 0)
+const ringCost = computed(() => (ownParty.value?.ability?.key === 'faithful' ? 1 : 2))
+const ownAbility = computed(() => ownParty.value?.ability || null)
+const canUseAbility = computed(() => {
+  const ability = ownAbility.value
+  if (!ability?.active || ability.used || !isMyTurn.value || game.value.winner) return false
+  if (['charge', 'dead', 'voice'].includes(ability.key) && ownParty.value.attacked) return false
+  if (ability.key === 'rally' && ownParty.value.units >= ownParty.value.initialUnits) return false
+  if (ability.key === 'eye' && game.value.ringHolder !== 'frodo') return false
+  return true
+})
+function abilityStatus(ability) {
+  if (!ability) return ''
+  if (ability.readied) return 'Readied for your attack'
+  if (!ability.active) return ability.used ? 'Spent' : 'Always on'
+  return ability.used ? 'Used' : 'Once per game'
+}
+async function useAbility() {
+  if (!ownParty.value) return
+  await submitAction('ability', { characterId: ownParty.value.id })
+}
+async function wearRing() {
+  if (!ownParty.value) return
+  await submitAction('ring/wear', { characterId: ownParty.value.id })
+}
+async function restRing() {
+  if (!ownParty.value) return
+  await submitAction('ring/rest', { characterId: ownParty.value.id })
+}
+
+// The Eye waking shows once on every screen (not on loading a game where it already woke).
+const eyeOverlay = ref(null)
+let seenEyeAlert = null
+let eyeTimer = 0
+watch(() => [game.value?.code, game.value?.eyeAlert?.id ?? 0], ([gameCode, id]) => {
+  if (!gameCode) return
+  if (!seenEyeAlert || seenEyeAlert.code !== gameCode) {
+    seenEyeAlert = { code: gameCode, id }
+    return
+  }
+  if (id <= seenEyeAlert.id) return
+  seenEyeAlert.id = id
+  eyeOverlay.value = { ...game.value.eyeAlert }
+  playSound('eye')
+  if (isCompact.value) navigator.vibrate?.([60, 80, 160])
+  window.clearTimeout(eyeTimer)
+  eyeTimer = window.setTimeout(() => { eyeOverlay.value = null }, 4600)
+})
+
+// ---------- The chronicle ----------
+const chronicleOpen = ref(false)
+const chronicleEntries = computed(() => game.value?.chronicle || [])
+async function copyChronicle() {
+  const text = chronicleEntries.value
+    .map(entry => `${entry.last ? 'The end of the war' : `Round ${entry.round}`}\n${entry.text}`).join('\n\n')
+  try {
+    await navigator.clipboard.writeText(`The War of the Ring · game ${game.value.code}\n\n${text}`)
+    notice.value = 'The chronicle is copied. Paste it anywhere to share it.'
+  } catch {
+    error.value = "Couldn't copy the chronicle here."
+  }
+}
+const selectedLeaderAbility = computed(() => {
+  const seat = selectedSeatData.value
+  if (!seat) return null
+  const leader = selectedRepresentative.value || seat.name
+  const index = (seat.representatives || []).indexOf(leader)
+  return (index >= 0 ? seat.abilities?.[index] : null)
+    || (game.value?.heroes || []).find(hero => hero.leader === leader) || null
+})
+
 const playMapWorldStyle = computed(() => ({
   transform: `translate(${mapPan.value.x}px, ${mapPan.value.y}px) scale(${mapZoom.value})`,
   '--marker-scale': 1 / mapZoom.value,
@@ -1816,6 +1908,12 @@ const sounds = {
       noise(audio, out, { at: now + offset, seconds: 0.08, freq: 180, type: 'lowpass', q: 0.8, peak: 0.25 })
     })
   },
+  // The Eye wakes: a deep swell under a rush of wind.
+  eye(audio, out, now) {
+    tone(audio, out, { type: 'sawtooth', freq: 55, to: 41, at: now, attack: 0.5, decay: 2.8, peak: 0.22 })
+    tone(audio, out, { type: 'sine', freq: 82.4, to: 61.7, at: now + 0.1, attack: 0.5, decay: 2.6, peak: 0.2 })
+    noise(audio, out, { at: now, seconds: 1.8, freq: 420, type: 'lowpass', q: 1, peak: 0.28 })
+  },
   chime(audio, out, now) {
     tone(audio, out, { freq: 880, at: now, decay: 0.5, peak: 0.15 })
     tone(audio, out, { freq: 1318.5, at: now + 0.09, decay: 0.6, peak: 0.12 })
@@ -1942,6 +2040,8 @@ onBeforeUnmount(() => {
         <button class="sound-toggle" type="button" :aria-pressed="soundOn"
           :aria-label="soundOn ? 'Mute sound effects' : 'Turn on sound effects'"
           :title="soundOn ? 'Sound effects on' : 'Sound effects off'" @click="toggleSound">{{ soundOn ? '🔊' : '🔇' }}</button>
+        <button v-if="game?.status === 'campaign'" class="rules-toggle" type="button" :aria-expanded="chronicleOpen"
+          aria-label="Chronicle" title="The chronicle of this war" @click="chronicleOpen = !chronicleOpen"><span class="chronicle-icon" aria-hidden="true">📜</span><span class="chronicle-label">Chronicle</span></button>
         <button v-if="game" class="rules-toggle" type="button" :aria-expanded="rulesOpen"
           @click="rulesOpen = !rulesOpen">Rules</button>
         <button v-if="musicAvailable" class="music-toggle" :class="{ playing: musicOn }" type="button"
@@ -1985,7 +2085,43 @@ onBeforeUnmount(() => {
           <li>A move that ends within about 25 miles of Mount Doom lands on the summit.</li>
           <li>On the Ring-bearer's turn there, choose <b>Destroy the Ring</b>. Each enemy party on Mount Doom fights the Ring-bearer once first. If the Ring-bearer survives, the Ring is destroyed.</li>
         </ul>
+        <h3>The Ring's burden</h3>
+        <ul>
+          <li>The burden runs from 0 to 12 and every player can see it. It grows by 1 each round the Ring is carried.</li>
+          <li><b>Put on the Ring</b> (+2, before attacking): the Ring-bearer is hidden until the round ends, even in the open.</li>
+          <li><b>Rest</b> (−2): spend the whole turn on a stronghold the Free Peoples hold.</li>
+          <li>At <b>6</b> the Eye glances: the Ring-bearer is revealed. At <b>9</b> it stirs: mountains and forest no longer hide him. At <b>12</b> it finds him: he can't hide or wear the Ring, and fights at −1 on every die until he rests.</li>
+        </ul>
+        <h3>Hero abilities</h3>
+        <ul class="rules-heroes">
+          <li v-for="hero in game?.heroes || []" :key="hero.leader"><b>{{ hero.leader }} · {{ hero.title }}.</b> {{ hero.text }}</li>
+        </ul>
       </section>
+    </div>
+
+    <div v-if="chronicleOpen" class="rules-backdrop" @click.self="chronicleOpen = false">
+      <section class="rules-sheet chronicle-sheet" role="dialog" aria-modal="true" aria-labelledby="chronicle-title">
+        <header>
+          <h2 id="chronicle-title">The Chronicle</h2>
+          <button type="button" aria-label="Close the chronicle" @click="chronicleOpen = false">×</button>
+        </header>
+        <p class="chronicle-intro">The war retold, one entry as each round ends.</p>
+        <p v-if="!chronicleEntries.length" class="chronicle-empty">No round has ended yet. The first entry is written when round 1 closes.</p>
+        <article v-for="entry in chronicleEntries" :key="entry.round" class="chronicle-entry" :class="{ last: entry.last }">
+          <h3>{{ entry.last ? 'The end of the war' : `Round ${entry.round}` }}</h3>
+          <p>{{ entry.text }}</p>
+        </article>
+        <footer v-if="chronicleEntries.length" class="chronicle-footer">
+          <small v-if="chronicleEntries.some(entry => entry.ai)">✦ Some entries were retold by AI.</small>
+          <button class="action-button" type="button" @click="copyChronicle">Copy the tale</button>
+        </footer>
+      </section>
+    </div>
+
+    <div v-if="eyeOverlay" class="eye-alert" :class="`eye-level-${eyeOverlay.level}`" role="alert" @click="eyeOverlay = null">
+      <div class="eye-shape" aria-hidden="true"><i></i></div>
+      <h2>{{ eyeOverlay.title }}</h2>
+      <p>{{ eyeOverlay.text }}</p>
     </div>
 
     <div v-if="battleOverlay" class="cine-battle" :class="[`phase-${battleOverlay.phase}`, { siege: battleOverlay.scene.stronghold }]"
@@ -2032,6 +2168,9 @@ onBeforeUnmount(() => {
         <p class="cine-verdict-sub">{{ battleVerdict(battleOverlay).subtitle }}</p>
         <p v-if="battleVerdict(battleOverlay).fallen" class="cine-verdict-fallen">{{ battleVerdict(battleOverlay).fallen }}</p>
         <p class="cine-verdict-score" aria-live="polite">{{ battleOutcome(battleOverlay.log) }}</p>
+        <p v-if="battleOverlay.log.notes?.length" class="cine-verdict-notes">
+          <span v-for="note in battleOverlay.log.notes" :key="note">✦ {{ note }}</span>
+        </p>
         <button class="action-button" type="button" @click="closeBattle">Close</button>
       </div>
       <p v-else class="cine-skip">Click to skip</p>
@@ -2072,6 +2211,7 @@ onBeforeUnmount(() => {
         </dl>
         <div class="cine-victory-actions">
           <button class="gold-button" type="button" @click="victoryDismissed = game.code">View the map</button>
+          <button v-if="chronicleEntries.length" class="action-button" type="button" @click="chronicleOpen = true">Read the chronicle</button>
           <button class="action-button" type="button" @click="backHome">Back to home</button>
         </div>
       </div>
@@ -2247,6 +2387,9 @@ onBeforeUnmount(() => {
               @click="selectedRepresentative = leader">{{ leader }}</button>
           </div>
         </div>
+        <p v-if="selectedLeaderAbility" class="leader-ability">
+          <span>✦ {{ selectedLeaderAbility.title }}</span>{{ selectedLeaderAbility.text }}
+        </p>
         <button class="gold-button" type="button" :disabled="isSubmitting || !playerName.trim() || !selectedSeatData" @click="joinSeat">Join as {{ selectedRepresentative || selectedSeatData?.name || 'a character' }}</button>
       </div>
     </section>
@@ -2321,6 +2464,11 @@ onBeforeUnmount(() => {
             <div v-for="party in game.parties.filter(item => item.team !== 'Free Peoples')" :key="party.id" class="party-list-row" :class="{ active: party.id === game.activeCharacter }">
               <span>{{ party.name }}<em v-if="party.bot" class="bot-tag">bot</em></span><small>{{ party.units === null ? 'Hidden' : `${party.units}/${party.initialUnits}` }}</small>
             </div>
+          </section>
+          <section v-if="burden" class="sidebar-card burden-card" :class="`eye-${burden.level}`">
+            <h2>THE RING'S BURDEN <span>{{ burden.value }} / {{ burden.max }}</span></h2>
+            <div class="burden-track" aria-hidden="true"><i v-for="n in burden.max" :key="n" :class="burdenPipClass(n)"></i></div>
+            <small>{{ burden.label }}</small>
           </section>
           <section class="sidebar-card objective-list">
             <h2>STRONGHOLD CONTROL</h2>
@@ -2415,6 +2563,7 @@ onBeforeUnmount(() => {
                 aria-label="Center on my party" title="Center on my party" @click="centerOnOwnParty">◎</button>
             </div>
             <div v-if="movementMode" class="map-instruction">Tap map to choose destination</div>
+            <span class="map-scale-chip">Map scale · {{ game.mapWidthMiles.toLocaleString() }} mi</span>
             <section v-if="awayRecap && currentView !== 'host'" class="away-recap" aria-label="While you were away" @click.stop @pointerdown.stop @wheel.stop>
               <header><strong>While you were away</strong><button type="button" aria-label="Dismiss" @click="awayRecap = null">×</button></header>
               <p v-if="awayRecap.summary" class="away-summary">{{ awayRecap.summary }}</p>
@@ -2434,26 +2583,6 @@ onBeforeUnmount(() => {
               <button class="gold-button" type="button" @click="awayRecap = null">Your turn</button>
             </section>
           </div>
-          <div class="map-footer">
-            <span>MAP SCALE <b>{{ game.mapWidthMiles.toLocaleString() }} mi</b></span>
-            <span>Opponent positions hidden when concealed</span>
-            <span class="map-pan-hint">Drag to pan · Zoom to inspect smaller locations</span>
-          </div>
-          <section v-if="game.lastBattle" class="last-battle" aria-label="Last battle">
-            <strong>LAST BATTLE · ROUND {{ game.lastBattle.round }}</strong>
-            <div class="battle-sides">
-              <div>
-                <span>{{ game.lastBattle.attacker }}</span>
-                <span class="dice-row"><i v-for="(die, index) in game.lastBattle.attackerDice" :key="`a${index}`" class="die">{{ die }}</i></span>
-              </div>
-              <b>vs</b>
-              <div>
-                <span>{{ game.lastBattle.defender }}</span>
-                <span class="dice-row"><i v-for="(die, index) in game.lastBattle.defenderDice" :key="`d${index}`" class="die defender">{{ die }}</i></span>
-              </div>
-            </div>
-            <span class="battle-outcome">{{ lastBattleSummary }}</span>
-          </section>
           <div class="mobile-dock" aria-label="Your turn">
             <div class="dock-status">
               <template v-if="ownParty">
@@ -2466,6 +2595,10 @@ onBeforeUnmount(() => {
               </span>
               <button type="button" class="dock-details" :aria-expanded="mobileDetailsOpen"
                 @click="mobileDetailsOpen = !mobileDetailsOpen">{{ mobileDetailsOpen ? 'Close' : 'Details' }}</button>
+            </div>
+            <div v-if="burden" class="dock-burden" :class="`eye-${burden.level}`">
+              <span>Ring's burden {{ burden.value }}/{{ burden.max }}</span>
+              <div class="burden-track" aria-hidden="true"><i v-for="n in burden.max" :key="n" :class="burdenPipClass(n)"></i></div>
             </div>
             <p v-if="ownParty?.id === 'frodo' && game.ringHolder === 'frodo' && !atMountDoom && milesFromMountDoom !== null" class="dock-hint">
               Mount Doom · about {{ Math.round(milesFromMountDoom) }} miles away
@@ -2488,6 +2621,12 @@ onBeforeUnmount(() => {
                 </template>
                 <button v-if="canDestroyRing" class="action-button danger-button" type="button"
                   :disabled="isSubmitting" @click="destroyRing">Destroy the Ring</button>
+                <button v-if="canUseAbility && !ownAbility.readied" class="action-button hero-button" type="button"
+                  :disabled="isSubmitting" @click="useAbility">✦ {{ ownAbility.title }}</button>
+                <button v-if="canWearRing" class="action-button ring-button" type="button"
+                  :disabled="isSubmitting" @click="wearRing">💍 Ring +{{ ringCost }}</button>
+                <button v-if="canRest" class="action-button" type="button"
+                  :disabled="isSubmitting" @click="restRing">Rest −2</button>
                 <button class="action-button" type="button" :disabled="isSubmitting" @click="endTurn">End turn</button>
               </template>
             </div>
@@ -2503,6 +2642,10 @@ onBeforeUnmount(() => {
               <div><dt>DEFENSE</dt><dd>{{ defenseDice(ownParty) }} {{ defenseDice(ownParty) === 1 ? 'die' : 'dice' }}</dd></div>
               <div v-if="['frodo', 'sauron'].includes(ownParty.id)"><dt>RING</dt><dd>{{ game.ringHolder === 'frodo' ? `With ${ringBearerName}` : game.ringHolder === 'destroyed' ? 'Destroyed' : 'Captured by Sauron' }}</dd></div>
             </dl>
+            <div v-if="ownAbility" class="sheet-section">
+              <p class="eyebrow">HERO ABILITY · {{ abilityStatus(ownAbility).toUpperCase() }}</p>
+              <p class="sheet-ability"><b>{{ ownAbility.title }}.</b> {{ ownAbility.text }}</p>
+            </div>
             <div v-if="movementPreview" class="sheet-section">
               <p class="eyebrow">MOVE COST</p>
               <p v-for="segment in movementPreview.segments" :key="`${segment.terrain}-${segment.miles}`">
@@ -2541,8 +2684,25 @@ onBeforeUnmount(() => {
               <div><dt>DEFENSE</dt><dd>{{ defenseDice(ownParty) }} {{ defenseDice(ownParty) === 1 ? 'die' : 'dice' }}</dd></div>
               <div v-if="['frodo', 'sauron'].includes(ownParty.id)"><dt>RING</dt><dd>{{ game.ringHolder === 'frodo' ? `With ${ringBearerName}` : game.ringHolder === 'destroyed' ? 'Destroyed' : 'Captured by Sauron' }}</dd></div>
             </dl>
-            <section v-if="ownParty.id === 'frodo' && game.ringHolder === 'frodo'" class="ring-panel" aria-label="The Ring">
-              <p class="attack-title">THE RING</p>
+            <section v-if="ownAbility" class="hero-panel" :class="{ readied: ownAbility.readied, spent: ownAbility.used && !ownAbility.readied }" aria-label="Hero ability">
+              <p class="attack-title">HERO ABILITY <span>{{ abilityStatus(ownAbility) }}</span></p>
+              <strong>✦ {{ ownAbility.title }}</strong>
+              <p>{{ ownAbility.text }}</p>
+              <button v-if="ownAbility.active && !ownAbility.used" class="action-button hero-button" type="button"
+                :disabled="isSubmitting || !canUseAbility" @click="useAbility">Use {{ ownAbility.title }}</button>
+            </section>
+            <section v-if="ownParty.id === 'frodo' && game.ringHolder === 'frodo'" class="ring-panel" :class="burden && `eye-${burden.level}`" aria-label="The Ring">
+              <p class="attack-title">THE RING <span v-if="burden">Burden {{ burden.value }} / {{ burden.max }}</span></p>
+              <template v-if="burden">
+                <div class="burden-track" aria-hidden="true"><i v-for="n in burden.max" :key="n" :class="burdenPipClass(n)"></i></div>
+                <p class="burden-label">{{ burden.label }}{{ ownParty.ringWorn ? ' · You wear the Ring: hidden until the round ends' : '' }}</p>
+              </template>
+              <div class="ring-buttons">
+                <button class="action-button ring-button" type="button" :disabled="isSubmitting || !canWearRing"
+                  title="Hidden from the enemy until the round ends" @click="wearRing">💍 Put on the Ring · +{{ ringCost }}</button>
+                <button class="action-button" type="button" :disabled="isSubmitting || !canRest"
+                  title="Spend the whole turn on a Free Peoples stronghold" @click="restRing">Rest · −2</button>
+              </div>
               <p class="ring-panel-hint">
                 <template v-if="atMountDoom">
                   {{ isMyTurn
@@ -2823,7 +2983,7 @@ onBeforeUnmount(() => {
    keep their size), and the map fits inside it by width and height, so nothing below it is
    ever pushed off a laptop screen. */
 .play-map-stage { flex: 1; min-height: 0; overflow: hidden; container-type: size; display: grid; place-items: center; touch-action: none; user-select: none; }
-.map-footer, .last-battle { flex: none; }
+
 .play-map-stage.move-mode { cursor: crosshair; }
 .play-map-world { width: min(100cqw, 200cqh, 1600px); cursor: inherit; transform-origin: center; }
 .play-map-world.gesturing { will-change: transform; }
@@ -2841,11 +3001,6 @@ onBeforeUnmount(() => {
 .map-locate { grid-column: 1 / -1; font-size: 15px !important; }
 .mobile-dock, .mobile-sheet { display: none; }
 .map-instruction { position: absolute; top: 12px; left: 50%; padding: 8px 12px; border: 1px solid #62765c; border-radius: 6px; background: #142229ed; color: #f1e4bb; font-size: 11px; transform: translateX(-50%); }
-.map-footer { display: flex; justify-content: space-between; gap: 10px; padding: 10px 14px; border-top: 1px solid #2b3b40; color: #a2b0a7; font-size: 9px; }
-.map-footer b { margin-left: 5px; color: #d8c17c; }
-.map-pan-hint { display: none; }
-.last-battle { display: grid; gap: 6px; padding: 9px 13px; border-top: 1px solid #2b3b40; background: #172529; color: #c4c6b5; font-size: 9px; }
-.last-battle>strong { color: var(--gold); letter-spacing: 1px; }
 .battle-sides { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .battle-sides>div { display: grid; gap: 3px; }
 .battle-sides>b { color: #7f8d86; font-weight: 600; }
@@ -2917,7 +3072,6 @@ onBeforeUnmount(() => {
 .tv-mode .party-list-row { min-height: 38px; font-size: 15px; }
 .tv-mode .party-list-row small { font-size: 12px; }
 .tv-mode .recent-events { font-size: 13px; }
-.tv-mode .map-footer { display: none; }
 .tv-mode .battle-card { width: min(780px, 100%); padding: 28px 32px; font-size: 18px; }
 .tv-mode .battle-card-title { font-size: 14px; }
 .tv-mode .battle-card-side strong { font-size: 24px; }
@@ -3283,10 +3437,6 @@ onBeforeUnmount(() => {
 .map-zoom-controls button:hover:not(:disabled) { border-color: var(--cine-gold); }
 .map-zoom-controls span { color: var(--cine-gold); font-family: var(--cine-title); }
 .map-instruction { border-color: var(--cine-line-strong); border-radius: 20px; background: var(--cine-glass); color: var(--cine-gold-hi); font-family: var(--cine-title); letter-spacing: 1px; }
-.map-footer { border-top-color: var(--cine-line); background: #08070a; color: var(--cine-dim); }
-.map-footer b { color: var(--cine-gold); }
-.last-battle { border-top-color: var(--cine-line); background: #0d0b0f; color: var(--cine-muted); }
-.last-battle>strong { color: var(--cine-gold); font-family: var(--cine-title); letter-spacing: 2px; }
 .die { background: linear-gradient(#fbf1d6, #dcc99c); color: #241708; box-shadow: inset 0 -2px 0 rgba(0,0,0,.18), 0 1px 3px rgba(0,0,0,.6); }
 .die.defender { background: linear-gradient(#d4623f, #7c2615); color: #fff0e4; }
 .battle-outcome { color: #eadcb8; }
@@ -3476,6 +3626,66 @@ onBeforeUnmount(() => {
 .ring-panel-hint { margin: 0; color: #e3cdbb; font-size: 11px; line-height: 1.45; }
 .ring-panel .action-button { width: 100%; min-height: 40px; }
 
+/* Map scale, in the corner of the map */
+.play-map-stage { position: relative; }
+.map-scale-chip { position: absolute; left: 10px; bottom: 10px; z-index: 6; padding: 4px 10px; border: 1px solid var(--cine-line); border-radius: 12px; background: rgba(8,7,10,.78); color: var(--cine-dim); font: 600 9px 'DM Sans', sans-serif; letter-spacing: 1.2px; text-transform: uppercase; pointer-events: none; }
+
+/* The Ring's burden */
+.burden-track { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; }
+.burden-track i { height: 9px; border-radius: 2px; background: rgba(255,255,255,.08); box-shadow: inset 0 0 0 1px rgba(255,255,255,.05); }
+.burden-track i.mark { box-shadow: inset 0 0 0 1px rgba(224,112,60,.55); }
+.burden-track i.lit { background: linear-gradient(180deg, #f0cf86, #b88a3e); }
+.burden-track i.lit.warn { background: linear-gradient(180deg, #ffb070, #d0682c); }
+.burden-track i.lit.danger { background: linear-gradient(180deg, #ff7a5c, #b02a17); box-shadow: 0 0 8px rgba(255,80,40,.55); }
+.burden-card h2 { display: flex; justify-content: space-between; }
+.burden-card h2 span { color: var(--cine-gold-hi); }
+.burden-card small { display: block; margin-top: 6px; color: var(--cine-muted); font: italic 500 12px var(--cine-serif); }
+.burden-card.eye-2 small, .burden-card.eye-3 small { color: #ff9a7a; }
+.burden-card.eye-3 { border-color: rgba(255,90,50,.6); box-shadow: 0 0 22px rgba(255,70,30,.2); }
+.ring-panel .attack-title { display: flex; justify-content: space-between; }
+.ring-panel .attack-title span { color: #e3cdbb; font-size: 10px; letter-spacing: 1px; }
+.burden-label { margin: 0; color: #f0c9a8; font: italic 500 12px var(--cine-serif); }
+.ring-panel.eye-3 { border-color: rgba(255,80,40,.75); box-shadow: 0 0 24px rgba(255,60,30,.25), inset 0 10px 30px rgba(224,112,60,.1); }
+.ring-buttons { display: grid; grid-template-columns: 1.4fr 1fr; gap: 6px; }
+.ring-buttons .action-button { min-height: 36px; font-size: 10px; }
+
+/* Hero ability */
+.hero-panel { display: grid; gap: 5px; margin: 0 0 12px; padding: 10px; border: 1px solid var(--cine-line-strong); border-radius: 7px; background: linear-gradient(180deg, rgba(60,48,26,.45), rgba(12,10,13,.95)); }
+.hero-panel .attack-title { display: flex; justify-content: space-between; margin: 0; color: var(--cine-gold); }
+.hero-panel .attack-title span { color: var(--cine-muted); font-size: 10px; letter-spacing: .5px; text-transform: none; }
+.hero-panel strong { color: var(--cine-gold-hi); font: 700 15px var(--cine-title); letter-spacing: .6px; }
+.hero-panel p { margin: 0; color: #ddd1b6; font-size: 12px; line-height: 1.45; }
+.hero-panel.readied { border-color: var(--cine-gold); box-shadow: 0 0 22px rgba(217,178,106,.25); }
+.hero-panel.spent { opacity: .62; }
+.hero-button { border-color: var(--cine-gold) !important; color: var(--cine-gold-hi) !important; }
+.leader-ability { display: grid; gap: 2px; margin: -4px 0 14px; padding: 9px 11px; border: 1px solid var(--cine-line); border-radius: 6px; background: rgba(6,5,8,.6); color: #ddd1b6; font-size: 12px; line-height: 1.45; }
+.leader-ability span { color: var(--cine-gold-hi); font: 700 12px var(--cine-title); letter-spacing: .8px; }
+.rules-heroes li { margin: 5px 0; }
+.cine-verdict-notes { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 12px; max-width: 520px; margin: -4px 0 8px; color: var(--cine-gold-hi); font: 600 12px var(--cine-title); letter-spacing: .5px; }
+
+/* The chronicle */
+.chronicle-icon { display: none; }
+@media (max-width: 760px) { .chronicle-icon { display: inline; } }
+.chronicle-intro { margin: 0 0 6px; color: var(--cine-muted); font-size: 12px; }
+.chronicle-empty { color: var(--cine-muted); font-style: italic; }
+.chronicle-entry h3 { margin-top: 16px; }
+.chronicle-entry p { margin: 6px 0 0; color: #eadfc6; font: 500 16px/1.6 var(--cine-serif); }
+.chronicle-entry:first-of-type p::first-letter { float: left; margin: 4px 6px 0 0; color: var(--cine-gold-hi); font: 700 40px/0.9 var(--cine-title); }
+.chronicle-entry.last p { color: var(--cine-gold-hi); }
+.chronicle-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--cine-line); }
+.chronicle-footer small { color: var(--cine-muted); }
+.chronicle-footer .action-button { width: auto; min-height: 34px; margin-left: auto; padding: 0 14px; }
+
+/* The Eye wakes */
+.eye-alert { position: fixed; inset: 0; z-index: 58; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 24px; text-align: center; cursor: pointer; background: radial-gradient(ellipse at center, rgba(90,20,6,.55) 0%, rgba(3,2,4,.9) 70%); animation: eye-fade 4.6s ease-in-out both; }
+@keyframes eye-fade { 0% { opacity: 0; } 10%, 82% { opacity: 1; } 100% { opacity: 0; } }
+.eye-shape { position: relative; width: min(340px, 70vw); aspect-ratio: 2.4; border-radius: 50%; background: radial-gradient(ellipse at center, #ffe9a8 0%, #ff9b2e 22%, #d8400f 45%, #5a0e04 70%, transparent 72%); filter: drop-shadow(0 0 40px rgba(255,90,20,.7)); animation: eye-open 1.2s cubic-bezier(.2,.8,.2,1) both, eye-pulse 1.6s 1.2s ease-in-out infinite; }
+.eye-shape i { position: absolute; left: 50%; top: 50%; width: 9%; height: 88%; border-radius: 50%; background: #0a0302; transform: translate(-50%, -50%); box-shadow: 0 0 18px #000; }
+@keyframes eye-open { from { transform: scaleY(.04); opacity: .3; } }
+@keyframes eye-pulse { 50% { filter: drop-shadow(0 0 70px rgba(255,110,30,.95)); } }
+.eye-alert h2 { margin: 8px 0 0; font: 800 clamp(30px, 6vw, 64px)/1 var(--cine-title); letter-spacing: .14em; text-transform: uppercase; background: linear-gradient(180deg, #ffd9a8, #e0622c 60%, #7a1d0c); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.eye-alert p { max-width: 460px; margin: 0; color: #f3dcc8; font: italic 500 18px var(--cine-serif); }
+
 /* ---------- Dialogs ---------- */
 .battle-overlay, .rules-backdrop { background: radial-gradient(circle at 50% 45%, rgba(20,10,6,.55), rgba(3,2,4,.88)); backdrop-filter: blur(3px); }
 .battle-card, .rules-sheet {
@@ -3566,7 +3776,7 @@ onBeforeUnmount(() => {
   .campaign-mobile-heading span { overflow: hidden; color: #d2dcd3; text-overflow: ellipsis; white-space: nowrap; }
   /* Phones: the map fills the screen above a compact action dock. */
   .game-map-panel { flex: 1 1 auto; min-height: 0; }
-  .campaign-mobile-heading, .map-footer, .last-battle, .character-sidebar, .player-bottom-nav { display: none !important; }
+  .campaign-mobile-heading, .character-sidebar, .player-bottom-nav { display: none !important; }
   .game-topbar-title, .map-editor-link { display: none; }
   .play-map-stage { position: relative; min-height: 0; display: block; overflow: hidden; overscroll-behavior: contain; touch-action: none; }
   /* The map is as tall as the stage (twice as wide), centered; drag sideways to pan. */
@@ -3595,6 +3805,11 @@ onBeforeUnmount(() => {
   .dock-actions { display: flex; flex-wrap: wrap; gap: 6px; }
   .dock-actions button { flex: 1 1 0; min-width: 88px; min-height: 40px; margin: 0; padding: 0 8px; font-size: 11px; }
   .dock-actions .gold-button { flex-grow: 2; }
+  .chronicle-label { display: none; }
+  .dock-burden { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px; color: var(--cine-muted); font-size: 10px; letter-spacing: .4px; }
+  .dock-burden .burden-track i { height: 6px; }
+  .dock-burden.eye-2 span, .dock-burden.eye-3 span { color: #ff9a7a; }
+  .map-scale-chip { left: 8px; bottom: 8px; font-size: 8px; }
   .dock-attack { border-color: #a85b4b; color: #f1d2c6; }
   .mobile-sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; gap: 12px; max-height: 70dvh; overflow-y: auto; padding: 14px 14px calc(96px + env(safe-area-inset-bottom)); border-top: 1px solid #3f5458; border-radius: 14px 14px 0 0; background: #132127; box-shadow: 0 -10px 30px #0009; }
   .mobile-sheet .eyebrow { margin: 0 0 4px; }
@@ -3606,9 +3821,6 @@ onBeforeUnmount(() => {
   .map-marker-info { max-width: 150px; padding: 6px 7px; }
   .map-marker-info strong { font-size: 9px; }
   .battle-panel,.battle-hint { grid-column: 1 / -1; }
-  .map-footer { padding: 7px 10px; font-size: 8px; }
-  .map-footer span:nth-child(2) { display: none; }
-  .map-pan-hint { display: inline; }
   .character-sidebar { flex: 1; overflow-y: auto; padding: 10px 14px 14px; border: 0; }
   .character-sidebar .back-link { display: none; }
   .character-sidebar>.eyebrow { margin: 0; }

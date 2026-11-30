@@ -84,11 +84,17 @@ public class GameSessionController {
     private final ChatService chat;
     private final BotScheduler bots;
     private final TransactionTemplate transactions;
+    private final ChronicleAi chronicleAi;
+
+    /** The Ring's burden: the track tops out here, and the Eye wakes at these marks. */
+    static final int BURDEN_MAX = 12;
+    static final int EYE_GLANCES = 6;
+    static final int EYE_STIRS = 9;
 
     public GameSessionController(GameSessionRepository games, CampaignRepository campaigns,
                                  PlaceRepository places, TerrainRegionRepository terrainRegions,
                                  ObjectMapper objectMapper, ChatService chat, BotScheduler bots,
-                                 PlatformTransactionManager transactionManager) {
+                                 PlatformTransactionManager transactionManager, ChronicleAi chronicleAi) {
         this.games = games;
         this.campaigns = campaigns;
         this.places = places;
@@ -97,6 +103,7 @@ public class GameSessionController {
         this.chat = chat;
         this.bots = bots;
         this.transactions = new TransactionTemplate(transactionManager);
+        this.chronicleAi = chronicleAi;
     }
 
     @PostMapping
@@ -141,6 +148,11 @@ public class GameSessionController {
         Place mountDoom = findPlace(mapPlaces, "Mount Doom");
         room.mountDoomX = mountDoom.getX();
         room.mountDoomY = mountDoom.getY();
+        for (Place place : mapPlaces) {
+            if (place.getX() == null || place.getY() == null) continue;
+            room.landmarks.add(new Landmark(place.getName(), place.getX(), place.getY(),
+                place.getTier() == null ? 1 : place.getTier()));
+        }
         room.events.add("The lobby is open. " + players + " parties await their commanders.");
         save(room);
         SeatSessions.issue(http, response, room.code, SeatSessions.HOST_SEAT, hostSecret);
@@ -278,6 +290,11 @@ public class GameSessionController {
         room.status = "campaign";
         room.round = 1;
         room.freePeoplesFirst = true;
+        room.chronicledThrough = 0;
+        for (Party party : room.parties) {
+            party.movementMax += Heroes.movementBonus(party);
+            party.movementRemaining = party.movementMax;
+        }
         room.turnOrderIds = room.parties.stream().map(party -> party.id).collect(
             java.util.stream.Collectors.toCollection(ArrayList::new));
         Collections.shuffle(room.turnOrderIds, RANDOM);
@@ -286,6 +303,7 @@ public class GameSessionController {
             .map(id -> party(room, id).name).toList()) + ".");
         room.events.add("Campaign begins — all " + room.parties.size()
             + " parties and armies are at their starting locations.");
+        onTurnStart(room);
         save(room);
         return view(room, seat);
     }
@@ -337,7 +355,7 @@ public class GameSessionController {
         mover.moved = true;
         mover.movementRemaining = Math.max(0, mover.movementRemaining - movement.movementPoints());
         mover.terrain = movement.destinationTerrain();
-        mover.hidden = concealedIn(mover.terrain, RANDOM::nextBoolean);
+        mover.hidden = concealed(room, mover, mover.terrain);
         Party encounter = room.parties.stream()
             .filter(party -> party.alive && !party.id.equals(mover.id) && !party.team.equals(mover.team)
                 && sameLocation(mover.x, mover.y, party.x, party.y))
@@ -368,6 +386,273 @@ public class GameSessionController {
         applyAttack(room, attacker, request.targetId());
         save(room);
         return view(room, seat);
+    }
+
+    @PostMapping("/{code}/ability")
+    @Transactional
+    public GameView useAbility(@PathVariable String code, HttpServletRequest http,
+                               @RequestBody CharacterRequest request) {
+        Room room = requireActiveGame(code);
+        String seat = authenticate(room, http);
+        applyAbility(room, activeParty(room, seat, request.characterId()));
+        save(room);
+        return view(room, seat);
+    }
+
+    @PostMapping("/{code}/ring/wear")
+    @Transactional
+    public GameView wearRing(@PathVariable String code, HttpServletRequest http,
+                             @RequestBody CharacterRequest request) {
+        Room room = requireActiveGame(code);
+        String seat = authenticate(room, http);
+        applyWearRing(room, activeParty(room, seat, request.characterId()));
+        save(room);
+        return view(room, seat);
+    }
+
+    @PostMapping("/{code}/ring/rest")
+    @Transactional
+    public GameView rest(@PathVariable String code, HttpServletRequest http,
+                         @RequestBody CharacterRequest request) {
+        Room room = requireActiveGame(code);
+        String seat = authenticate(room, http);
+        applyRest(room, activeParty(room, seat, request.characterId()));
+        save(room);
+        return view(room, seat);
+    }
+
+    // ------------------------------------------------------------------ heroes and the Ring's burden
+
+    /** Uses the party's once-per-game ability. */
+    static void applyAbility(Room room, Party party) {
+        Heroes.Ability ability = Heroes.of(party);
+        if (ability == null || !ability.active()) throw conflict(party.name + " has no ability to use.");
+        if (party.abilityUsed) throw conflict(ability.title() + " has already been used.");
+        switch (ability.key()) {
+            case Heroes.RALLY -> {
+                if (party.units >= party.initialUnits) throw conflict(party.name + " has no lost units to win back.");
+                party.units += 1;
+                room.events.add(party.name + " sounded the Horn-call of Buckland and won back 1 unit.");
+            }
+            case Heroes.CHARGE, Heroes.DEAD, Heroes.VOICE -> {
+                if (party.attacked) throw conflict("Use " + ability.title() + " before attacking.");
+                party.charge = ability.key();
+                room.events.add(party.name + " readies " + ability.title() + " for the next attack.");
+            }
+            case Heroes.MIRROR -> {
+                List<Party> found = room.parties.stream()
+                    .filter(enemy -> enemy.alive && enemy.hidden && !enemy.team.equals(party.team)).toList();
+                found.forEach(enemy -> reveal(room, enemy));
+                room.events.add(party.name + " looked into the Mirror" + (found.isEmpty()
+                    ? ", but no enemy was hiding." : ": " + String.join(", ", found.stream().map(enemy -> enemy.name).toList())
+                    + (found.size() == 1 ? " is" : " are") + " revealed."));
+            }
+            case Heroes.EYE -> {
+                Party bearer = ringBearer(room);
+                if (bearer == null) throw conflict("The Ring is no longer in play.");
+                reveal(room, bearer);
+                bearer.ringWorn = false;
+                room.events.add("The Lidless Eye turned on " + bearer.name + ", who is revealed.");
+                Chronicle.record(room, "ability", party.name, ability.title(), null, ability.key());
+                party.abilityUsed = true;
+                addBurden(room, 1);
+                return;
+            }
+            default -> throw conflict(party.name + " has no ability to use.");
+        }
+        party.abilityUsed = true;
+        Chronicle.record(room, "ability", party.name, ability.title(), null, ability.key());
+    }
+
+    /** The living party that carries the Ring, or null once it is destroyed or taken. */
+    static Party ringBearer(Room room) {
+        if (!"frodo".equals(room.ringHolder)) return null;
+        return room.parties.stream().filter(party -> "frodo".equals(party.id) && party.alive).findFirst().orElse(null);
+    }
+
+    static boolean isRingBearer(Room room, Party party) {
+        return party != null && party == ringBearer(room);
+    }
+
+    /** Whether a party ends up hidden on this terrain: the Ring and the Eye overrule the land for the Ring-bearer. */
+    static boolean concealed(Room room, Party party, String terrain) {
+        if (isRingBearer(room, party)) {
+            if (room.corruption >= BURDEN_MAX) return false;
+            if (party.ringWorn) return true;
+            if (room.corruption >= EYE_STIRS) return false;
+        }
+        return concealedIn(terrain, RANDOM::nextBoolean);
+    }
+
+    /** Putting on the Ring hides the Ring-bearer until the round ends, at a cost to the burden. */
+    static void applyWearRing(Room room, Party party) {
+        if (!isRingBearer(room, party)) throw conflict("Only the Ring-bearer can put on the Ring.");
+        if (party.ringWorn) throw conflict(party.name + " already wears the Ring this round.");
+        if (room.corruption >= BURDEN_MAX) throw conflict("The Eye has found " + party.name + "; the Ring can't hide him now.");
+        if (party.attacked) throw conflict("Put on the Ring before attacking.");
+        party.ringWorn = true;
+        party.hidden = true;
+        party.visibleUntilRound = -1;
+        room.events.add(party.name + " put on the Ring and vanished.");
+        Chronicle.record(room, "ring-worn", party.name, null, null, null);
+        addBurden(room, Heroes.has(party, Heroes.FAITHFUL) ? 1 : 2);
+    }
+
+    /** Resting a whole turn on a friendly stronghold eases the burden by 2. */
+    static void applyRest(Room room, Party party) {
+        if (!isRingBearer(room, party)) throw conflict("Only the Ring-bearer rests to ease the Ring's burden.");
+        if (party.moved || party.attacked) throw conflict("Resting takes the whole turn: rest instead of moving or attacking.");
+        boolean safe = room.objectives.stream().anyMatch(city -> city.owner.equals(party.team)
+            && sameLocation(party.x, party.y, city.x, city.y));
+        if (!safe) throw conflict(party.name + " can only rest on a stronghold the Free Peoples hold.");
+        if (room.corruption <= 0) throw conflict("The Ring's burden is already light.");
+        room.corruption = Math.max(0, room.corruption - 2);
+        room.events.add(party.name + " rested, and the Ring's burden eased.");
+        Chronicle.record(room, "ring-rest", party.name, null, null, null);
+        advanceTurn(room);
+    }
+
+    /** Changes the Ring's burden; crossing 6, 9 or 12 wakes the Eye. */
+    static void addBurden(Room room, int amount) {
+        Party bearer = ringBearer(room);
+        if (bearer == null) return;
+        int before = room.corruption;
+        room.corruption = Math.max(0, Math.min(BURDEN_MAX, before + amount));
+        for (int level : new int[] {EYE_GLANCES, EYE_STIRS, BURDEN_MAX}) {
+            if (before < level && room.corruption >= level) wakeTheEye(room, bearer, level);
+        }
+    }
+
+    private static void wakeTheEye(Room room, Party bearer, int level) {
+        String title;
+        String text;
+        if (level == EYE_GLANCES) {
+            reveal(room, bearer);
+            title = "The Eye glances";
+            text = "Sauron's gaze sweeps the land. " + bearer.name + " is revealed.";
+        } else if (level == EYE_STIRS) {
+            if (!bearer.ringWorn) reveal(room, bearer);
+            title = "The Eye stirs";
+            text = bearer.name + " can no longer hide in mountains or forest.";
+        } else {
+            reveal(room, bearer);
+            bearer.ringWorn = false;
+            title = "The Eye finds him";
+            text = bearer.name + " is revealed to all and fights at −1 on every die until he rests.";
+        }
+        room.eyeAlert = new EyeAlert(++room.alertCount, level, title, text, room.round);
+        room.events.add(title + ": " + text);
+        Chronicle.record(room, "eye", bearer.name, null, null, String.valueOf(level));
+    }
+
+    /** Abilities that act when a party's turn begins. */
+    static void onTurnStart(Room room) {
+        if (room.winner != null || !"campaign".equals(room.status)) return;
+        List<Party> order = turnOrder(room);
+        if (room.turnIndex >= order.size()) return;
+        Party party = order.get(room.turnIndex);
+        if (Heroes.has(party, Heroes.STING)) {
+            double reach = 120 / room.mapWidthMiles * 100;
+            List<Party> found = room.parties.stream()
+                .filter(enemy -> enemy.alive && enemy.hidden && !enemy.team.equals(party.team)
+                    && mapDistance(party.x, party.y, enemy.x, enemy.y) <= reach).toList();
+            if (!found.isEmpty()) {
+                found.forEach(enemy -> reveal(room, enemy));
+                room.events.add("Sting glows blue: " + String.join(", ", found.stream().map(enemy -> enemy.name).toList())
+                    + (found.size() == 1 ? " is" : " are") + " revealed near " + party.name + ".");
+                Chronicle.record(room, "ability", party.name, "Sting", null, Heroes.STING);
+            }
+        }
+    }
+
+    /** Dice and modifiers for one battle, after heroes' abilities and the Eye. */
+    record Matchup(int attackDice, int attackModifier, int defenseDice, int defenseModifier, List<String> notes) {}
+
+    static Matchup matchup(Room room, Party attacker, Party defender, Objective city) {
+        List<String> notes = new ArrayList<>();
+        int attackDice = Battle.dice(attacker);
+        int attackModifier = attacker.attackBoost;
+        int defenseDice = defender != null ? Battle.dice(defender) : Battle.dice(city);
+        int defenseModifier = defender != null ? defenseModifier(defender) : 0;
+        if (Heroes.DEAD.equals(attacker.charge)) {
+            attackDice += 3;
+            notes.add("Army of the Dead: +3 dice");
+        }
+        if (Heroes.CHARGE.equals(attacker.charge)) {
+            attackModifier += 2;
+            notes.add("Forth Eorlingas!: +2 a die");
+        }
+        if (Heroes.VOICE.equals(attacker.charge)) {
+            int before = defenseDice;
+            defenseDice = Math.max(1, defenseDice - 2);
+            if (defenseDice < before) notes.add("The Voice of Saruman: " + (before - defenseDice) + " fewer defense "
+                + (before - defenseDice == 1 ? "die" : "dice"));
+        }
+        if (defender != null && Heroes.has(attacker, Heroes.NAZGUL_BANE)
+            && ("khamul".equals(defender.id) || "witchking".equals(defender.id))) {
+            attackModifier += 2;
+            notes.add("No living man: +2 a die");
+        }
+        if (Heroes.has(attacker, Heroes.RIDERS) && attacker.moved) {
+            attackModifier += 1;
+            notes.add("Riders of the Mark: +1 a die");
+        }
+        if (city != null && Heroes.has(attacker, Heroes.AXE)) {
+            attackModifier += 1;
+            notes.add("Axe of Durin: +1 a die");
+        }
+        if (Heroes.has(attacker, Heroes.BOW)) {
+            attackModifier += 1;
+            notes.add("Elven bow: +1 a die");
+        }
+        if (defender != null && Heroes.has(attacker, Heroes.HUNT) && isRingBearer(room, defender)) {
+            attackModifier += 2;
+            notes.add("Hunter of the Ring: +2 a die");
+        }
+        if (defender != null && Heroes.has(attacker, Heroes.TERROR)) {
+            defenseModifier -= 1;
+            notes.add("Terror of the Nazgûl: " + defender.name + " −1 a die");
+        }
+        if (defender != null && Heroes.has(defender, Heroes.TERROR)) {
+            attackModifier -= 1;
+            notes.add("Terror of the Nazgûl: " + attacker.name + " −1 a die");
+        }
+        if (defender != null && Heroes.has(defender, Heroes.CITADEL) && room.objectives.stream().anyMatch(stronghold ->
+            stronghold.owner.equals(defender.team) && sameLocation(defender.x, defender.y, stronghold.x, stronghold.y))) {
+            defenseModifier += 2;
+            notes.add("Guard of the Citadel: +2 a die");
+        }
+        if (isRingBearer(room, attacker) && room.corruption >= BURDEN_MAX) {
+            attackModifier -= 1;
+            notes.add("The Eye is upon " + attacker.name + ": −1 a die");
+        }
+        if (defender != null && isRingBearer(room, defender) && room.corruption >= BURDEN_MAX) {
+            defenseModifier -= 1;
+            notes.add("The Eye is upon " + defender.name + ": −1 a die");
+        }
+        return new Matchup(attackDice, attackModifier, defenseDice, defenseModifier, notes);
+    }
+
+    /** Gandalf's first lost battle costs nothing. */
+    private static boolean warded(Party loser) {
+        if (!Heroes.has(loser, Heroes.PASS) || loser.abilityUsed) return false;
+        loser.abilityUsed = true;
+        return true;
+    }
+
+    /** Where something happened, for the chronicle: "on Mount Doom", "near Edoras", "in Rohan". */
+    static String placeName(Room room, double x, double y) {
+        if (mapDistance(x, y, room.mountDoomX, room.mountDoomY) <= MOUNT_DOOM_REACH) return "on Mount Doom";
+        List<Landmark> landmarks = room.landmarks.isEmpty()
+            ? room.objectives.stream().map(city -> new Landmark(city.name, city.x, city.y, 1)).toList()
+            : room.landmarks;
+        Landmark near = landmarks.stream().filter(mark -> mark.tier >= 1)
+            .min(java.util.Comparator.comparingDouble(mark -> mapDistance(x, y, mark.x, mark.y))).orElse(null);
+        if (near != null && mapDistance(x, y, near.x, near.y) <= 7) return "near " + near.name;
+        Landmark region = landmarks.stream().filter(mark -> mark.tier == 0)
+            .min(java.util.Comparator.comparingDouble(mark -> mapDistance(x, y, mark.x, mark.y))).orElse(null);
+        if (region != null && mapDistance(x, y, region.x, region.y) <= 14) return "in " + region.name;
+        return "in the wilds";
     }
 
     /** The active party (a player's or a bot's) attacks a party or stronghold it stands on. */
@@ -461,18 +746,37 @@ public class GameSessionController {
 
     /** One battle between two parties: one die per unit, the higher total wins, the loser loses one unit. */
     static Battle.Result fight(Room room, Party attacker, Party defender, IntSupplier d6) {
-        Battle.Result result = Battle.roll(Battle.dice(attacker), attacker.attackBoost,
-            Battle.dice(defender), defenseModifier(defender), d6);
+        Matchup matchup = matchup(room, attacker, defender, null);
+        attacker.charge = null;
+        Battle.Result result = Battle.roll(matchup.attackDice(), matchup.attackModifier(),
+            matchup.defenseDice(), matchup.defenseModifier(), d6);
         reveal(room, attacker);
         reveal(room, defender);
         Party loser = result.attackerWon() ? defender : attacker;
+        Party winner = result.attackerWon() ? attacker : defender;
+        boolean warded = warded(loser);
+        String place = placeName(room, defender.x, defender.y);
         room.events.add(String.format(Locale.ROOT, "%s attacked %s: %s vs. %s. %s",
             attacker.name, defender.name, dice(result.attackerDice(), result.attackerTotal()),
             dice(result.defenderDice(), result.defenderTotal()),
-            loser.units > 0 ? loser.name + " lost 1 unit." : loser.name + " was defeated."));
-        applyLoss(room, loser);
+            warded ? "You shall not pass: " + loser.name + " lost nothing."
+                : loser.units > 0 ? loser.name + " lost 1 unit." : loser.name + " was defeated."));
+        if (warded) {
+            Chronicle.record(room, "ward", loser.name, winner.name, place, null);
+        } else {
+            boolean dies = loser.units == 0;
+            String kind = result.attackerWon() ? (dies ? "battle-slew" : "battle-won") : (dies ? "battle-perished" : "battle-repelled");
+            Chronicle.record(room, kind, attacker.name, defender.name, place, null);
+            applyLoss(room, loser);
+        }
         room.lastBattle = BattleLog.of(room, attacker, defender.id, defender.name, defender.units,
             defender.initialUnits, !defender.alive, result, null);
+        room.lastBattle.notes = new ArrayList<>(matchup.notes());
+        if (warded) {
+            room.lastBattle.attackerLosses = 0;
+            room.lastBattle.defenderLosses = 0;
+            room.lastBattle.notes.add("You shall not pass: " + loser.name + " lost nothing");
+        }
         checkVictory(room);
         return result;
     }
@@ -483,27 +787,45 @@ public class GameSessionController {
      * stronghold with no garrison left captures it.
      */
     static Battle.Result siege(Room room, Party attacker, Objective objective, IntSupplier d6) {
-        Battle.Result result = Battle.roll(Battle.dice(attacker), attacker.attackBoost,
-            Battle.dice(objective), 0, d6);
+        Matchup matchup = matchup(room, attacker, null, objective);
+        attacker.charge = null;
+        Battle.Result result = Battle.roll(matchup.attackDice(), matchup.attackModifier(),
+            matchup.defenseDice(), matchup.defenseModifier(), d6);
         boolean captured = result.attackerWon() && objective.units == 0;
         reveal(room, attacker);
         String outcome;
+        boolean warded = false;
         if (!result.attackerWon()) {
-            outcome = objective.name + " held; " + (attacker.units > 0
-                ? attacker.name + " lost 1 unit." : attacker.name + " was defeated.");
-            applyLoss(room, attacker);
+            warded = warded(attacker);
+            if (warded) {
+                outcome = objective.name + " held; you shall not pass: " + attacker.name + " lost nothing.";
+                Chronicle.record(room, "ward", attacker.name, objective.name, null, null);
+            } else {
+                outcome = objective.name + " held; " + (attacker.units > 0
+                    ? attacker.name + " lost 1 unit." : attacker.name + " was defeated.");
+                Chronicle.record(room, attacker.units > 0 ? "siege-held" : "battle-perished", attacker.name,
+                    objective.name, "at " + objective.name, null);
+                applyLoss(room, attacker);
+            }
         } else if (captured) {
             outcome = attacker.name + " captured " + objective.name + ".";
             objective.owner = attacker.team;
+            Chronicle.record(room, "siege-captured", attacker.name, objective.name, null, null);
         } else {
             objective.units -= 1;
             outcome = objective.name + "'s garrison lost 1 unit.";
+            Chronicle.record(room, "siege-damaged", attacker.name, objective.name, null, null);
         }
         room.events.add(String.format(Locale.ROOT, "%s attacked %s: %s vs. %s. %s",
             attacker.name, objective.name, dice(result.attackerDice(), result.attackerTotal()),
             dice(result.defenderDice(), result.defenderTotal()), outcome));
         room.lastBattle = BattleLog.of(room, attacker, objective.id, objective.name, objective.units,
             objective.initialUnits, false, result, captured);
+        room.lastBattle.notes = new ArrayList<>(matchup.notes());
+        if (warded) {
+            room.lastBattle.attackerLosses = 0;
+            room.lastBattle.notes.add("You shall not pass: " + attacker.name + " lost nothing");
+        }
         checkVictory(room);
         return result;
     }
@@ -577,6 +899,7 @@ public class GameSessionController {
         }
         room.ringHolder = "destroyed";
         room.winner = "Free Peoples";
+        Chronicle.record(room, "ring-destroyed", frodo.name, null, "on Mount Doom", null);
         room.events.add("The Ring is destroyed in Mount Doom. The Free Peoples win!");
     }
 
@@ -607,6 +930,7 @@ public class GameSessionController {
         if ("frodo".equals(party.id) && "frodo".equals(room.ringHolder)) {
             room.ringHolder = "sauron";
             room.events.add("Sauron's Forces seized the Ring.");
+            Chronicle.record(room, "ring-seized", party.name, null, null, null);
         }
     }
 
@@ -617,7 +941,7 @@ public class GameSessionController {
     static final double MOUNT_DOOM_REACH = 2.5;
 
     /** Distance in % of map width; y is % of height, and the map is half as tall as wide. */
-    private static double mapDistance(double x1, double y1, double x2, double y2) {
+    static double mapDistance(double x1, double y1, double x2, double y2) {
         return Math.hypot(x1 - x2, (y1 - y2) * 0.5);
     }
 
@@ -683,6 +1007,7 @@ public class GameSessionController {
         List<Party> order = turnOrder(room);
         if (room.turnIndex + 1 < order.size()) {
             room.turnIndex += 1;
+            onTurnStart(room);
             return;
         }
         room.round += 1;
@@ -694,11 +1019,16 @@ public class GameSessionController {
             party.moved = false;
             party.attacked = false;
             party.movementRemaining = party.movementMax;
+            party.ringWorn = false;
+            party.charge = null;
             if (party.visibleUntilRound < room.round) {
-                party.hidden = concealedIn(party.terrain, RANDOM::nextBoolean);
+                party.hidden = concealed(room, party, party.terrain);
             }
         }
+        // Carrying the Ring wears on its bearer: the burden grows each round.
+        addBurden(room, 1);
         room.events.add("Round " + room.round + " begins. " + currentTurnParty(room).name + " acts first.");
+        onTurnStart(room);
     }
 
     private Room requireActiveGame(String code) {
@@ -754,6 +1084,7 @@ public class GameSessionController {
     }
 
     private void save(Room room) {
+        Chronicle.update(room);
         try {
             games.save(new GameSession(room.code, objectMapper.writeValueAsString(room)));
         } catch (JsonProcessingException error) {
@@ -761,6 +1092,33 @@ public class GameSessionController {
                 "Could not save the game session.", error);
         }
         scheduleBots(room);
+        requestRetelling(room);
+    }
+
+    /** Asks the optional AI writer to retell new chronicle drafts. */
+    private void requestRetelling(Room room) {
+        if (!chronicleAi.enabled()) return;
+        for (Chronicle.Entry entry : room.chronicle) {
+            if (!"draft".equals(entry.source)) continue;
+            int round = entry.round;
+            chronicleAi.retell(room.code, entry, text -> BotScheduler.withLock(room.code, () -> {
+                transactions.executeWithoutResult(status -> {
+                    Room fresh;
+                    try {
+                        fresh = loadRoom(room.code);
+                    } catch (ResponseStatusException gone) {
+                        return;
+                    }
+                    fresh.chronicle.stream().filter(item -> item.round == round && "draft".equals(item.source))
+                        .findFirst().ifPresent(item -> {
+                            item.text = text;
+                            item.source = "ai";
+                            save(fresh);
+                        });
+                });
+                return null;
+            }));
+        }
     }
 
     static GameView view(Room room, String seat) {
@@ -783,13 +1141,15 @@ public class GameSessionController {
                     hidden ? null : party.movementRemaining, party.movementMax, party.attackBoost,
                     party.armorClass, party.ring && "frodo".equals(room.ringHolder), party.alive,
                     party.hidden, party.playerName, hidden ? null : party.moved,
-                    hidden ? null : party.attacked, hidden ? null : party.terrain, party.bot
+                    hidden ? null : party.attacked, hidden ? null : party.terrain, party.bot,
+                    heroView(party.name, party), party.ringWorn
                 );
             }).toList();
         List<SeatView> seatViews = room.parties.stream()
             .map(party -> new SeatView(party.id, party.name, party.team, party.army,
                 party.initialUnits, party.playerName, seatTaken(party),
-                representatives(party), party.bot))
+                representatives(party), party.bot,
+                representatives(party).stream().map(leader -> heroView(leader, null)).toList()))
             .toList();
         Party active = "campaign".equals(room.status) ? currentTurnParty(room) : null;
         String activeCharacter = active == null ? null : active.id;
@@ -802,7 +1162,22 @@ public class GameSessionController {
             activeCharacter, room.ringHolder, room.winner, partyViews, objectiveViews,
             List.copyOf(room.events), seatViews, host, ownParty == null ? null : ownParty.id,
             room.hostName, room.createdAt, room.mountDoomX, room.mountDoomY, MOUNT_DOOM_REACH,
-            room.lastBattle, room.chatMode == null ? ChatService.TEXT : room.chatMode);
+            room.lastBattle, room.chatMode == null ? ChatService.TEXT : room.chatMode,
+            room.corruption, BURDEN_MAX, room.eyeAlert,
+            room.chronicle.stream().map(entry -> new ChronicleView(entry.round, entry.text,
+                "ai".equals(entry.source), entry.last)).toList(),
+            HEROES);
+    }
+
+    private static final List<HeroView> HEROES = Heroes.BY_LEADER.keySet().stream()
+        .map(leader -> heroView(leader, null)).toList();
+
+    /** A leader's ability; with a party, also whether it has been used or readied. */
+    static HeroView heroView(String leader, Party party) {
+        Heroes.Ability ability = Heroes.BY_LEADER.get(leader);
+        if (ability == null) return null;
+        return new HeroView(leader, ability.key(), ability.title(), ability.text(), ability.active(),
+            party != null && party.abilityUsed, party != null && ability.key().equals(party.charge));
     }
 
     /**
@@ -1002,12 +1377,16 @@ public class GameSessionController {
     private record AttackRequest(String characterId, String targetId) {}
     private record BotRequest(String characterId, String difficulty, String representative) {}
     record SeatView(String id, String name, String team, String army, int initialUnits,
-                           String playerName, boolean connected, List<String> representatives, String bot) {}
+                           String playerName, boolean connected, List<String> representatives, String bot,
+                           List<HeroView> abilities) {}
+    record HeroView(String leader, String key, String title, String text, boolean active, boolean used, boolean readied) {}
+    record ChronicleView(int round, String text, boolean ai, boolean last) {}
     record PartyView(String id, String name, String team, String army, Integer units,
                              int initialUnits, Double x, Double y, Double movementRemaining,
                              double movementMax, int attackBoost, int armorClass, boolean ring,
                              boolean alive, boolean hidden, String playerName,
-                             Boolean moved, Boolean attacked, String terrain, String bot) {}
+                             Boolean moved, Boolean attacked, String terrain, String bot,
+                             HeroView ability, boolean ringWorn) {}
     record ObjectiveView(String id, String name, double x, double y, String owner,
                                  int armorClass, int units, int initialUnits) {}
     record GameView(String code, String status, double mapWidthMiles, int round,
@@ -1016,7 +1395,8 @@ public class GameSessionController {
                             List<String> events, List<SeatView> seats, boolean host,
                             String ownCharacterId, String hostName, String createdAt,
                             double mountDoomX, double mountDoomY, double mountDoomReach,
-                            BattleLog lastBattle, String chatMode) {}
+                            BattleLog lastBattle, String chatMode, int corruption, int burdenMax,
+                            EyeAlert eyeAlert, List<ChronicleView> chronicle, List<HeroView> heroes) {}
 
     // ignoreUnknown keeps rooms saved with the retired ringInterceptionDefenderId field loadable.
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -1048,6 +1428,51 @@ public class GameSessionController {
         public int battleCount;
         /** Table talk the host chose: off, text, voice or both (null on older saves: text). */
         public String chatMode;
+        /** The Ring's burden, 0 to 12. */
+        public int corruption;
+        /** The latest time the Eye woke, for every screen to show once. */
+        public EyeAlert eyeAlert;
+        public int alertCount;
+        /** Named places, for telling where battles happened. */
+        public List<Landmark> landmarks = new ArrayList<>();
+        public List<Chronicle.Fact> roundFacts = new ArrayList<>();
+        public List<Chronicle.Entry> chronicle = new ArrayList<>();
+        /** The last round the chronicle has told; null on saves from before the chronicle. */
+        public Integer chronicledThrough;
+    }
+
+    public static class EyeAlert {
+        public int id;
+        public int level;
+        public String title;
+        public String text;
+        public int round;
+
+        public EyeAlert() {}
+
+        EyeAlert(int id, int level, String title, String text, int round) {
+            this.id = id;
+            this.level = level;
+            this.title = title;
+            this.text = text;
+            this.round = round;
+        }
+    }
+
+    public static class Landmark {
+        public String name;
+        public double x;
+        public double y;
+        public int tier;
+
+        public Landmark() {}
+
+        Landmark(String name, double x, double y, int tier) {
+            this.name = name;
+            this.x = x;
+            this.y = y;
+            this.tier = tier;
+        }
     }
 
     public static class BattleLog {
@@ -1071,6 +1496,8 @@ public class GameSessionController {
         public int defenderTotal;
         /** For stronghold attacks: whether it was captured; null for battles between parties. */
         public Boolean captured;
+        /** Heroes' abilities and the Eye's effects on this battle. */
+        public List<String> notes = new ArrayList<>();
 
         public BattleLog() {}
 
@@ -1131,6 +1558,12 @@ public class GameSessionController {
         public boolean attacked;
         public String terrain = "plains";
         public int visibleUntilRound = -1;
+        /** Once-per-game ability spent (or Gandalf's ward used). */
+        public boolean abilityUsed;
+        /** An ability readied for this turn's attack (charge, dead, voice). */
+        public String charge;
+        /** The Ring-bearer wears the Ring this round. */
+        public boolean ringWorn;
 
         public Party() {}
 
