@@ -154,7 +154,7 @@ device: a cleared browser or private window that closes loses them, and the seat
 cannot be reclaimed from another device. Seat secrets saved by earlier versions
 in `localStorage` are converted to cookies automatically and then deleted.
 
-The host sets the Middle-earth map width in miles (1,000 miles by default).
+The host sets the Middle-earth map width in miles (1,200 miles by default).
 Map coordinates use the seeded 1,774 × 887 map aspect ratio and movement uses
 straight-line map distance. The server divides that path into the terrain
 strokes it crosses and charges each segment at its terrain rate: plains 15,
@@ -163,7 +163,8 @@ Following a river uses a fixed 10 miles per point, and each river crossing
 costs one additional point. Flow direction is not modeled. The seeder adds
 volcanic strokes over the Mordor plateau if the map has none. Parties that end
 in mountains or volcanic ground are hidden from the other team and from the
-host's screen; forest and Mount Doom use a coin flip. The character panel
+host's screen; forest and Mount Doom use a coin flip. (The Ring-bearer is an
+exception; see [The Ring's burden](#the-rings-burden).) The character panel
 previews the segment and crossing costs before a move is confirmed.
 Turn order is shuffled once when the campaign starts and kept every round.
 Map character and city icons tile when locations overlap; select an icon to
@@ -181,8 +182,8 @@ Gondor 3, Rhûn 1, Barad-dûr 3, Isengard 2. Beating a stronghold removes one
 garrison unit; beating one with no garrison left (its bare walls roll one die)
 captures it. Garrisons do not regrow. Every battle plays out on screen as
 rolling dice for all players.
-Mount Doom is a small area: a move that ends within about 25 miles of it (2.5%
-of the map width) lands on the summit. Frodo can destroy the Ring on his turn
+Mount Doom is a small area: a move that ends within 2.5% of the map width of it
+(30 miles on the default map) lands on the summit. Frodo can destroy the Ring on his turn
 there, including right after moving. Each opposing party on Mount Doom first
 fights him once, in turn order; if Frodo falls (his Hobbits are lost first)
 Sauron captures the Ring,
@@ -201,13 +202,113 @@ also listens on the local network for phone testing. For that local test, open
 the host page using Vite's printed **Network** URL rather than `localhost`, so
 the copied join link points to an address the phone can reach.
 
+### Roads and rivers
+
+Both games draw their roads and rivers from `backend/src/main/resources/middle-earth-ways.json`
+and `westeros-ways.json` (made by `scripts/draw_ways.mjs`; `--preview <folder>` renders them
+over the maps). They are optional. When a player picks a destination, the move bubble
+offers a road or river beside the wilds if it covers at least half the trip and is
+quicker than the wilds, or if the wilds can't get there at all. On a road or river a
+party goes 20 miles a point (`TravelNetwork.MILES_PER_POINT`), bridges are free, and a
+march that runs out of points stops partway. A party on one is seen by everyone until
+its next turn, though the Ring still hides the Ring-bearer, and opponents never see
+where a hidden party set out from. Every march, wilds or road, glides along its route
+on every screen (`frontend/src/march.js`).
+
+Each road or river march rolls one die (`RoadTroubles.ONE_IN`). On a 1, the leader's own
+trouble (`RoadTroubles.java`, one for the road and one for the river, for every leader in
+both games) stops the march partway, and the player chooses: **Press on**, pay its price
+and finish the march, or **Stop here** at no cost. The prices are 3 fewer movement points
+next turn, one fewer die in the next battle (never below one), one unit (never the last),
+or +1 Ring's burden for the Ring-bearer. The game waits for the answer, even across a
+reload; bots answer at once. Mount Doom is only reached through the wilds. The move
+bubble starts on a road or river when one gets all the way there this turn, so a march
+to a place on the road follows it.
+
+### Battle tactics
+
+In both games the attacker picks a tactic before each attack (`Battle.Tactic`, mirrored
+for the picker in `frontend/src/tactics.js`). Each changes one thing about the dice:
+**Assault** changes nothing; **Charge** adds 1 to every attacking die, but a failed charge
+costs one more unit if the attacker can spare it, and walls break charges, so it is for
+armies and parties only; **Flank** needs an ally's army (a teammate's party) within 3% of
+the map's width and takes a die from the defender (never the last); **Probe** takes 1 from
+every attacking die, but a failed probe costs nothing. Bots always assault.
+
+### Winning
+
+- **Free Peoples** win when the Ring-bearer destroys the Ring on Mount Doom.
+- **Sauron's Forces** win if the Ring-bearer falls in battle, or if they hold
+  every stronghold.
+
+There is no round limit.
+
+### The Ring's burden
+
+Carrying the Ring wears on its bearer. The burden runs from 0 to 12, every
+player can see it, and it grows by 1 at the start of each round after the first.
+
+- **Put on the Ring** (+2, or +1 for Sam; before attacking): the Ring-bearer is
+  hidden until the round ends, even in the open. Battles and the Eye still
+  reveal them.
+- **Rest** (−2): the Ring-bearer spends the whole turn, without moving or
+  attacking, on a stronghold the Free Peoples hold.
+
+| Burden | What happens |
+| --- | --- |
+| 6 | The Eye glances: the Ring-bearer is revealed. |
+| 9 | The Eye stirs: mountains, volcanic ground and forest no longer hide the Ring-bearer. Wearing the Ring still does. |
+| 12 | The Eye finds them: the Ring-bearer can't hide or wear the Ring, and fights at −1 on every die until they rest. |
+
+### Leader abilities
+
+Each leader has one ability, so the choice of leader matters. Those marked
+**once** are used from the character panel on that leader's turn, once per game;
+the rest always apply.
+
+| Leader | Ability | Effect |
+| --- | --- | --- |
+| Frodo | Sting | At the start of Frodo's turn, hidden enemies within about 120 miles are revealed. |
+| Sam | Faithful | Putting on the Ring adds 1 to the burden instead of 2. |
+| Merry | Horn-call of Buckland (**once**) | Win back 1 lost unit. |
+| Pippin | Guard of the Citadel | Defends at +2 a die on a Free Peoples stronghold. |
+| Théoden | Forth Eorlingas! (**once**) | The next attack this turn gets +2 a die. |
+| Éowyn | No living man | Attacks Khamûl and the Witch-king at +2 a die. |
+| Éomer | Riders of the Mark | Attacks at +1 a die after moving that turn. |
+| Aragorn | Army of the Dead (**once**) | The next attack this turn rolls 3 extra dice. |
+| Gandalf | You shall not pass | The first battle Gandalf loses costs nothing. |
+| Gimli | Axe of Durin | Attacks strongholds at +1 a die. |
+| Galadriel | The Mirror (**once**) | Reveals every hidden enemy. |
+| Legolas | Elven bow | Attacks at +1 a die. |
+| Arwen | Flight to the Ford | +4 movement points every round. |
+| Khamûl | Hunter of the Ring | Attacks the Ring-bearer at +2 a die. |
+| Saruman | The Voice of Saruman (**once**) | In the next attack this turn, the defender rolls 2 fewer dice (at least 1). |
+| Sauron | The Lidless Eye (**once**) | Reveals the Ring-bearer, takes the Ring off them and adds 1 to the burden. |
+| Witch-king | Terror of the Nazgûl | Parties that fight the Witch-king roll at −1 a die. |
+
+The abilities are in `backend/src/main/java/org/wargames/Heroes.java`. The burden
+and the battle modifiers are in `GameSessionController.java`, with tests in
+`HeroesAndBurdenTest.java`.
+
+### The chronicle
+
+The **Chronicle** button (📜) in the header retells the war as a story, one entry
+as each round ends and a last one when the war is won. **Copy the tale** copies it
+to share. It uses public events only, so it never gives away hidden movement.
+
+A built-in writer (`Chronicle.java`) does this with no setup. To have Google's
+Gemini rewrite each entry in a richer voice, set `GEMINI_API_KEY` on the server
+(and optionally `GEMINI_MODEL`, `gemini-2.5-flash` by default). Only the round's
+public events and the leaders' names are sent, never players' names. Never commit
+the key.
+
 ## The Iron Throne (a Game of Thrones campaign)
 
 A second campaign on a map of Westeros and Essos. Choose **The Iron Throne** at
 the bottom of the War of the Ring home screen (or open `/?thrones=CODE`). Codes
 from either game can be typed into either Join box; the app opens the right one.
 
-The host sets the map width (2,500 miles by default). 2 to 7 houses play, each
+The host sets the map width (2,250 miles by default). 2 to 7 houses play, each
 claimed by a person on their own device or by a bot the host adds: House Stark,
 Lannister, Targaryen, Baratheon, Greyjoy, Tyrell or Martell. A player may choose
 which heir leads first. Houses nobody claims become neutral castles. The Dead are
@@ -225,11 +326,21 @@ it; the button of that name opens it again, with a link to the full rules. In sh
 - **Your turn.** Collect gold (1 a castle, 2 for your own seat, 3 for King's
   Landing), move once, then fight once. Gold raises troops (2 each, 2 a turn) in a
   castle you hold. The turn card shows the steps and lights the next one.
+- **Holdings grow** (`ThronesGame.growHoldings`). Each of a house's turns counts for
+  every castle it holds: every second one musters a garrison unit (up to 5 at great
+  seats and King's Landing, 4 at seats and cities, 3 elsewhere), and from the third in
+  a row the castle pays 1 more gold. A castle that changes hands starts again; the
+  castle's map card shows how long it has been held and what comes next.
 - **Movement and battle** work as in War of the Ring, with snow, desert, rivers,
   mountains, forest and Valyria's volcanic ground. Tap the map to plan a march;
   the bubble shows the cost. Armies sail from port to port, using the whole turn.
   The Greyjoys sail from any coast, and dragons fly. The Wall can only be crossed
   through a castle you or a partner hold. Attack buttons show your odds.
+  Roads and rivers work as in War of the Ring (see [Roads and rivers](#roads-and-rivers)),
+  with trouble written for every heir. Under the snow they slow to the snow pace
+  except for the Starks; the Dead and dragon riders never use them, and none
+  crosses the Wall or the sea. Castles and leaders look like War of the Ring's:
+  a keep in the holder's colour with garrison dots, and round portraits.
 - **Succession.** When a leader falls, the next heir rises at the house's seat.
   A house is out when its line ends or it holds no castle.
 - **Coalitions.** Invite houses from the **Houses** panel at any time; accepting
@@ -254,47 +365,45 @@ their fixed data in `ThronesRules.java`, the Dead's armies in `ThronesDeadAi.jav
 The API is under `/api/thrones`. Saved games share the `game_sessions` table,
 marked by a `game_type` column.
 
-Portraits are optional, as for War of the Ring. Put square images in
-`frontend/public/portraits/thrones/`, named after the leader in lowercase with
-hyphens: `ned-stark.png`, `jon-snow.png`, `daenerys-targaryen.png`,
-`night-king.png`, and so on. A leader without one shows the house sigil.
+Every leader has a portrait in `frontend/public/portraits/thrones/` (256 × 256 webp),
+named after the leader in lowercase with hyphens: `ned-stark.webp`, `jon-snow.webp`,
+`night-king.webp`, and so on. The full-size originals go in `assets/portraits/thrones/`
+(kept out of git); `scripts/make_portraits.py` makes the small copies for both games.
+A leader without one shows the house sigil.
 
 ### The Westeros map
 
-The art is `maps/westeros/source-art.webp` (2:1, like the Middle-earth map).
-Place positions and the line of the Wall are in `maps/westeros/design.json`, in
-map percentages, sitting on the castles painted in the art. After changing
-either file, rebuild:
+The map is square: Westeros fills most of it at its true shape, and Essos (the Free
+Cities, Valyria and Slaver's Bay) is a strip down the east edge. Seen whole it is only
+as wide as the screen is tall, so a game opens with the map as wide as its panel, at
+your own army; drag to go north and south, or press **Whole map**.
+
+The art is `maps/westeros/source-art.png`. `maps/westeros/design.json` holds, in map
+percentages, the places and the Wall, sitting on the castles painted in the art, and
+guide points along the painted rivers. After changing either file, rebuild:
 
 ```sh
-python scripts/build_westeros_map.py                       # map.png/map.webp and westeros-map.json
+python scripts/build_westeros_map.py --hd maps/westeros-v2/levels/level1.png   # map.png/map.webp and westeros-map.json
 python scripts/generate_terrain.py --profile westeros     # terrain strokes and land/water mask
 ```
 
 The second command writes `backend/src/main/resources/westeros-terrain.json` and
 `westeros-land-mask.png`. The mask is used for sailing. Add `--preview
-terrain/westeros-preview.png` to see what was detected.
+terrain/westeros-preview.png` to see what was detected. Its colour rules
+(`classify_painted`) are tuned to this art.
 
-The art itself is only 1774 × 887, so the game uses an AI upscale of it for
-sharp zooming: the same picture with more pixels, nothing redrawn. With
-[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN/releases)'s
-`realesrgan-ncnn-vulkan` (Windows build, about 45 MB, runs on the GPU) in a
-tools folder outside the project, and the art saved as `source.png`:
+The sharp zoom levels are built from close-up repaints of the art; how to add or
+replace one is in [WESTEROS_MAP_V2.md](WESTEROS_MAP_V2.md).
 
-```sh
-realesrgan-ncnn-vulkan -i source.png -o x4.png -n realesrgan-x4plus -s 4
-python -c "from PIL import Image; Image.open('x4.png').resize((8192, 4096), Image.LANCZOS).save('level1.png')"
-# level2.png (16384 x 8192): a second x4plus pass on level1.png, run in overlapping
-# blocks to fit in memory, each block shrunk by 2 and stitched back together
-python scripts/build_westeros_map.py --hd level1.png
-python scripts/make_map_tiles.py --pyramid westeros level1.png level2.png
-```
-
-`map.webp` (4096 × 2048) loads first. Zooming in loads 1024-px tiles from
+`map.webp` (4096 × 4096) loads first. Zooming in loads 1024-px tiles from
 `frontend/public/map-assets/westeros/tiles/1/` (8K) and then `tiles/2/` (16K),
 only those in view; `tiles/tiles.json` lists the levels. The maximum zoom is set
-so one pixel of the 16K level fills about one pixel of the screen. The
-`realesrgan-x4plus` model keeps the painted texture; the anime model flattens it.
+so one pixel of the 16K level fills about one pixel of the screen.
+
+Games saved on the first, 2:1 map are moved onto this one when they are next opened
+(`ThronesGame.moveToCurrentMap`): castles go to their new places and each army to the
+castle nearest its last camp. If a later map moves the castles again, raise
+`ThronesRules.MAP_VERSION`.
 
 ## Playing with bots
 
@@ -312,15 +421,47 @@ mountains are hidden from them too.
   the mountain would likely kill it. Free Peoples bots clear enemies near Mount
   Doom and the Ring-bearer and escort it. Sauron's bots hunt the Ring-bearer when
   it shows itself and take the weakest strongholds; on hard, one of them guards
-  Mount Doom.
+  Mount Doom. Bots use their leaders' abilities; a Ring-bearer bot puts on the Ring
+  when an enemy it can see is close, and rests when the burden is heavy and it
+  stands on a friendly stronghold.
 - **The Iron Throne** (`ThronesBot`). Bot houses compete to win like players:
   they raise levies at castles they hold, march on castles and armies, and value
   King's Landing and the great seats. They never invite anyone, but accept an
-  invitation to join forces when they are outnumbered or the Dead are near. The
-  Dead's three armies are always played by the server, through the same paced turns.
+  invitation to join forces when they are outnumbered or the Dead are near. They
+  take a road or river when it gets them clearly closer than the wilds, and hard
+  bots press on through trouble unless it would cost one of their last two units.
+  The Dead's three armies are always played by the server, through the same paced turns.
 
 Hard bots simulate the dice before each fight and only take good odds; easy bots
 go for the nearest target, wander part of the way and take bad fights.
+
+### AI bots (War of the Ring)
+
+With a Google Gemini API key on the server (`GEMINI_API_KEY`, from
+[AI Studio](https://aistudio.google.com)), the host can also add an **AI bot**.
+Each turn the server works out the bot's legal options with their odds and the
+model picks one, so it can't break the rules (`WarAi.java`, `WarBot.brief`).
+
+- **Purpose, not orders.** The model is told who its character is
+  (`Characters.java`), what winning and losing mean to them, how the world works
+  and what they can see, and then decides for itself. Keep tactics out of these
+  texts: if a bot plays badly, look first for something it wasn't told.
+- **Memory.** Each AI leader tells its allies in a sentence what it means to do.
+  AI allies hear it on their own turns; the other side never does. It also
+  remembers where its last few turns began. Both are lost if the server restarts.
+
+- **Speed.** The question goes out as soon as the bot's turn comes up, so the
+  answer normally arrives during the usual 4 to 5 second pause. After 5 seconds
+  the bot gives up and plays that turn as a hard bot. It does the same if the
+  API is down or refuses. After a refusal it waits 5 seconds before asking again,
+  doubling up to 5 minutes if it keeps being refused. The server log says why.
+- **Privacy.** Only what the bot's team can see is sent, with leaders' names and
+  never players' names. On Gemini's free tier, Google may use what is sent to
+  improve its products.
+- **Model.** `gemini-3.5-flash-lite` by default; set `WAR_AI_MODEL` to change it.
+  `WAR_AI_THINKING` (`minimal`, `low`, `medium` or `high`) trades speed for thought.
+  One request is made per AI bot turn. The same key turns on the chronicle's
+  AI retelling.
 
 ## Table talk (live chat)
 

@@ -9,10 +9,13 @@ final class ThronesRules {
     private ThronesRules() {}
 
     static final double MOVEMENT_POINTS = 12;
+    /** Raised when a new Westeros map moves the castles; older saves are then moved onto it. */
+    static final int MAP_VERSION = 2;
+    static final double DEFAULT_MAP_MILES = 2250;
     static final int DEFAULT_WINTER_ROUND = 8;
     /** Snow starts just south of the Wall (y %) and creeps south from Autumn on. */
-    static final double SNOW_LINE_START = 16.5;
-    static final double SNOW_LINE_MAX = 56;
+    static final double SNOW_LINE_START = 15;
+    static final double SNOW_LINE_MAX = 54.5;
     static final double SNOW_STEP_AUTUMN = 3;
     static final double SNOW_STEP_WINTER = 4;
     static final int DRAGON_HATCH_ROUND = 4;
@@ -96,6 +99,17 @@ final class ThronesRules {
      * The starting garrison of a castle no house holds. Kept small, because the goal is to hold
      * every castle on the map: 2 for great seats and cities, 1 for the rest.
      */
+    /** A held castle musters a garrison unit every this many of its holder's turns... */
+    static final int MUSTER_EVERY_TURNS = 2;
+    /** ...and, held this many turns in a row, pays 1 more gold. */
+    static final int SETTLED_TURNS = 3;
+
+    /** The most garrison a castle musters by itself: 5 at great seats and King's Landing, 4 at seats and cities. */
+    static int musterCap(String name, String kind) {
+        if (GREAT_SEATS.contains(name) || "capital".equals(kind)) return 5;
+        return "seat".equals(kind) || "city".equals(kind) ? 4 : 3;
+    }
+
     static int neutralGarrison(String name, String kind) {
         Integer fixed = GARRISONS.get(name);
         if (fixed != null) return fixed;

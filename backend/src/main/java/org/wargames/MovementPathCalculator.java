@@ -9,7 +9,8 @@ import org.wargames.model.TerrainRegion;
 
 final class MovementPathCalculator {
     private static final double MAP_WIDTH = 1774;
-    private static final double MAP_HEIGHT = 887;
+    /** Height over width of the 2:1 maps (Middle-earth). */
+    static final double WIDE_MAP = 0.5;
     private static final double INTERVAL_EPSILON = 1e-9;
     private static final double PARALLEL_SINE_THRESHOLD = 0.5;
 
@@ -18,26 +19,29 @@ final class MovementPathCalculator {
     static Result calculate(double startX, double startY, double endX, double endY,
                             double mapWidthMiles, double mountDoomX, double mountDoomY,
                             List<TerrainRegion> regions) {
-        return calculate(startX, startY, endX, endY, mapWidthMiles, mountDoomX, mountDoomY, regions, Map.of());
+        return calculate(startX, startY, endX, endY, mapWidthMiles, mountDoomX, mountDoomY, regions, Map.of(), WIDE_MAP);
     }
 
     /**
      * As above, with some terrain rates replaced (terrain key to miles per movement point), for
      * parties at home in it: the Starks in snow, say. Pass NaN for Mount Doom on maps without it.
+     * heightRatio is the map's height over its width: 0.5 for a 2:1 map, 1 for a square one.
      */
     static Result calculate(double startX, double startY, double endX, double endY,
                             double mapWidthMiles, double mountDoomX, double mountDoomY,
-                            List<TerrainRegion> regions, Map<String, Double> rateOverrides) {
+                            List<TerrainRegion> regions, Map<String, Double> rateOverrides,
+                            double heightRatio) {
+        double mapHeight = MAP_WIDTH * heightRatio;
         Rates rates = new Rates(rateOverrides);
-        Point start = mapPoint(startX, startY);
-        Point end = mapPoint(endX, endY);
+        Point start = mapPoint(startX, startY, mapHeight);
+        Point end = mapPoint(endX, endY, mapHeight);
         double dx = end.x - start.x;
         double dy = end.y - start.y;
         double pathLength = Math.hypot(dx, dy);
         double distanceMiles = pathLength / MAP_WIDTH * mapWidthMiles;
         if (pathLength <= INTERVAL_EPSILON) {
             return new Result(distanceMiles, 0, 0,
-                destinationTerrain(endX, endY, mountDoomX, mountDoomY, regions, rates), List.of());
+                destinationTerrain(endX, endY, mountDoomX, mountDoomY, regions, rates, mapHeight), List.of());
         }
 
         Map<Terrain, List<Interval>> coverage = new HashMap<>();
@@ -45,7 +49,7 @@ final class MovementPathCalculator {
         List<Interval> riverTravel = new ArrayList<>();
         List<Crossing> riverIntersections = new ArrayList<>();
         if (!Double.isNaN(mountDoomX) && !Double.isNaN(mountDoomY)) {
-            Point doom = mapPoint(mountDoomX, mountDoomY);
+            Point doom = mapPoint(mountDoomX, mountDoomY, mapHeight);
             Interval mountDoom = circleInterval(start, end, doom, MAP_WIDTH * 0.005);
             if (mountDoom != null) addIntervals(coverage, Terrain.MOUNT_DOOM, List.of(mountDoom));
         }
@@ -54,8 +58,8 @@ final class MovementPathCalculator {
             Terrain terrain = Terrain.from(region.getTerrainType());
             if (terrain == null || region.getPoints().isEmpty()) continue;
             List<Point> points = region.getPoints().stream()
-                .map(point -> mapPoint(point.getX(), point.getY())).toList();
-            double radius = MAP_HEIGHT * region.getBrushSize() / 200.0;
+                .map(point -> mapPoint(point.getX(), point.getY(), mapHeight)).toList();
+            double radius = mapHeight * region.getBrushSize() / 200.0;
             for (int index = 0; index < points.size(); index++) {
                 Point segmentStart = points.get(index);
                 Point segmentEnd = points.get(Math.min(index + 1, points.size() - 1));
@@ -106,22 +110,23 @@ final class MovementPathCalculator {
             appendSegment(segments, terrain, miles, movementPoints);
             previous = next;
         }
-        String destinationTerrain = destinationTerrain(endX, endY, mountDoomX, mountDoomY, regions, rates);
+        String destinationTerrain = destinationTerrain(endX, endY, mountDoomX, mountDoomY, regions, rates, mapHeight);
         return new Result(distanceMiles, terrainMovementPoints + riverCrossings, riverCrossings,
             destinationTerrain, List.copyOf(segments));
     }
 
     private static String destinationTerrain(double x, double y, double mountDoomX, double mountDoomY,
-                                              List<TerrainRegion> regions, Rates rates) {
+                                              List<TerrainRegion> regions, Rates rates,
+                                              double mapHeight) {
         if (sameLocation(x, y, mountDoomX, mountDoomY)) return Terrain.MOUNT_DOOM.key;
-        Point target = mapPoint(x, y);
+        Point target = mapPoint(x, y, mapHeight);
         Terrain terrainAtPoint = Terrain.PLAINS;
         for (TerrainRegion region : regions) {
             Terrain terrain = Terrain.from(region.getTerrainType());
             if (terrain == null || region.getPoints().isEmpty()) continue;
-            double radius = MAP_HEIGHT * region.getBrushSize() / 200.0;
+            double radius = mapHeight * region.getBrushSize() / 200.0;
             List<Point> points = region.getPoints().stream()
-                .map(point -> mapPoint(point.getX(), point.getY())).toList();
+                .map(point -> mapPoint(point.getX(), point.getY(), mapHeight)).toList();
             for (int index = 0; index < points.size(); index++) {
                 if (distanceToSegment(target, points.get(index),
                         points.get(Math.min(index + 1, points.size() - 1))) <= radius) {
@@ -342,8 +347,8 @@ final class MovementPathCalculator {
         return firstX * secondY - firstY * secondX;
     }
 
-    private static Point mapPoint(double x, double y) {
-        return new Point(x * MAP_WIDTH / 100, y * MAP_HEIGHT / 100);
+    private static Point mapPoint(double x, double y, double mapHeight) {
+        return new Point(x * MAP_WIDTH / 100, y * mapHeight / 100);
     }
 
     private static double clamp(double value) {

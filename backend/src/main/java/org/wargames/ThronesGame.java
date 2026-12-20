@@ -60,6 +60,7 @@ final class ThronesGame {
         room.hostName = hostName;
         room.hostTokenHash = hostTokenHash;
         room.mapWidthMiles = mapWidthMiles;
+        room.mapVersion = ThronesRules.MAP_VERSION;
         room.roundLimit = roundLimit;
         room.computerDead = computerDead;
         room.createdAt = createdAt;
@@ -163,14 +164,15 @@ final class ThronesGame {
         if (requestedX < 0 || requestedX > 100 || requestedY < 0 || requestedY > 100) {
             throw new RuleException("The destination must be on the map.");
         }
-        double[] target = snap(room, requestedX, requestedY);
+        double[] target = snap(room, mover, requestedX, requestedY);
         double x = target[0];
         double y = target[1];
         if (!map.isLand(x, y)) throw new RuleException("Armies must end their move on land.");
         double water = map.waterFraction(mover.x, mover.y, x, y);
         boolean flying = !mover.dragons.isEmpty();
         MovementPathCalculator.Result land = MovementPathCalculator.calculate(mover.x, mover.y, x, y,
-            room.mapWidthMiles, Double.NaN, Double.NaN, terrain(room), rateOverrides(mover));
+            room.mapWidthMiles, Double.NaN, Double.NaN, terrain(room), rateOverrides(mover),
+            ThronesMap.HEIGHT_RATIO);
         String destination = land.destinationTerrain();
 
         if (flying) {
@@ -228,6 +230,133 @@ final class ThronesGame {
         return 0;
     }
 
+    // ------------------------------------------------------------------ roads and rivers
+
+    /** Miles a point on a road or river under snow, for everyone but the Starks. */
+    static final double SNOWY_WAY_MILES_PER_POINT = 8;
+
+    /** The road or river march this army can make towards a spot this turn, or null if none helps. */
+    TravelNetwork.Journey journey(Room room, House mover, double requestedX, double requestedY, TravelNetwork.Kind kind) {
+        // The Dead keep to the snow, and dragons fly over everything.
+        if (!mover.dragons.isEmpty() || ThronesRules.isDead(mover.id)) return null;
+        double[] target = snap(room, mover, requestedX, requestedY);
+        List<TerrainRegion> terrain = terrain(room);
+        Map<String, Double> rates = rateOverrides(mover);
+        TravelNetwork.Wilds wilds = (fromX, fromY, toX, toY) -> {
+            if (map.waterFraction(fromX, fromY, toX, toY) > 0) return TravelNetwork.Leg.BLOCKED;
+            if (!room.wallBreached && crossesWall(List.of(new double[] {fromX, fromY}, new double[] {toX, toY}))) {
+                return TravelNetwork.Leg.BLOCKED;
+            }
+            MovementPathCalculator.Result leg = MovementPathCalculator.calculate(fromX, fromY, toX, toY,
+                room.mapWidthMiles, Double.NaN, Double.NaN, terrain, rates, ThronesMap.HEIGHT_RATIO);
+            return new TravelNetwork.Leg(leg.miles(), leg.movementPoints(), leg.riverCrossings(), leg.segments());
+        };
+        boolean stark = "stark".equals(mover.id);
+        TravelNetwork.Speed speed = (x, y) -> !stark && y < room.snowLine
+            ? SNOWY_WAY_MILES_PER_POINT : TravelNetwork.MILES_PER_POINT;
+        TravelNetwork network = TravelNetwork.load("westeros");
+        TravelNetwork.Journey whole = network.route(kind, new TravelNetwork.Trip(mover.x, mover.y, target[0], target[1],
+            room.mapWidthMiles, wilds, speed, null));
+        TravelNetwork.Journey reached = whole == null ? null : network.within(whole, mover.movementRemaining);
+        if (reached == null || !map.isLand(reached.end()[0], reached.end()[1])) return null;
+        if (!room.wallBreached && crossesWall(reached.path())) return null;
+        try {
+            checkWall(room, mover, reached.end()[0], reached.end()[1]);
+        } catch (RuleException blocked) {
+            return null;
+        }
+        return reached;
+    }
+
+    /** True if a path has points on both sides of the Wall. */
+    private boolean crossesWall(List<double[]> path) {
+        boolean north = false;
+        boolean south = false;
+        for (double[] point : path) {
+            int side = map.wallSide(point[0], point[1]);
+            north |= side < 0;
+            south |= side > 0;
+        }
+        return north && south;
+    }
+
+    /** Moves by the wilds, or along a road or river ("road", "river"). */
+    void move(Room room, House mover, double x, double y, String way) {
+        if (way == null || Travel.WILDS.equals(way)) {
+            move(room, mover, x, y);
+            return;
+        }
+        requireTurn(room, mover);
+        if (mover.moved) throw new RuleException("Your army has already moved this turn.");
+        if (mover.attacked) throw new RuleException("An army cannot move after attacking.");
+        TravelNetwork.Kind kind = java.util.Arrays.stream(TravelNetwork.Kind.values())
+            .filter(item -> item.key().equals(way)).findFirst()
+            .orElseThrow(() -> new RuleException("Choose the wilds, a road or a river."));
+        TravelNetwork.Journey journey = journey(room, mover, x, y, kind);
+        if (journey == null) throw new RuleException("No " + kind.key() + " helps on that journey.");
+        boolean startedHidden = mover.hidden;
+        if (d6.getAsInt() > 1) {
+            travelled(room, mover, journey, startedHidden);
+            arrive(room, mover);
+            return;
+        }
+        Travel.Interrupted interrupted = Travel.interrupt(TravelNetwork.load("westeros"), journey, mover.leader,
+            mover.units, false, random);
+        travelled(room, mover, interrupted.made(), startedHidden);
+        mover.trouble = interrupted.trouble();
+        room.events.add("Trouble on the " + journey.name() + " for " + mover.leader + ": " + mover.trouble.title + ".");
+    }
+
+    /** Puts an army at the end of a road or river march, in plain sight until its next turn. */
+    private void travelled(Room room, House mover, TravelNetwork.Journey journey, boolean startedHidden) {
+        double[] end = journey.end();
+        mover.wallFrom = checkWall(room, mover, end[0], end[1]);
+        mover.x = end[0];
+        mover.y = end[1];
+        mover.moved = true;
+        mover.movementRemaining = Math.max(0, mover.movementRemaining - journey.movementPoints());
+        mover.terrain = terrainAt(room, end[0], end[1], mover.id);
+        mover.hidden = false;
+        mover.onWay = true;
+        mover.march = Travel.March.of(journey, room.round, startedHidden);
+        room.events.add(String.format(Locale.ROOT, "%s took the %s for %.0f miles.", mover.leader, journey.name(),
+            journey.miles()));
+    }
+
+    /** The player's answer to trouble: pay its price and finish the march, or leave the route and stop here. */
+    void settleTrouble(Room room, House house, boolean pressOn) {
+        if (!"campaign".equals(room.status) || current(room) != house) throw new RuleException("It is not your turn.");
+        Travel.Trouble trouble = house.trouble;
+        if (trouble == null) throw new RuleException("No trouble is waiting for an answer.");
+        house.trouble = null;
+        if (pressOn) {
+            double[] end = trouble.end();
+            house.wallFrom = checkWall(room, house, end[0], end[1]);
+            house.x = end[0];
+            house.y = end[1];
+            house.terrain = terrainAt(room, end[0], end[1], house.id);
+            house.movementRemaining = Math.max(0, house.movementRemaining - trouble.points);
+            Travel.March rest = trouble.rest(room.round);
+            if (house.march != null) {
+                rest.path = new ArrayList<>(house.march.path);
+                rest.path.addAll(trouble.path.subList(1, trouble.path.size()));
+                rest.joined = house.march.joined;
+                rest.startedHidden = house.march.startedHidden;
+            }
+            house.march = rest;
+            switch (trouble.cost) {
+                case RoadTroubles.DIE -> house.shaken = true;
+                case RoadTroubles.UNIT -> house.units = Math.max(1, house.units - 1);
+                default -> house.weary = RoadTroubles.WEARY_POINTS;
+            }
+            room.events.add(house.leader + " pressed on along the " + trouble.name + ". "
+                + RoadTroubles.costText(trouble.cost) + ".");
+        } else {
+            room.events.add(house.leader + " left the " + trouble.name + " and stopped for the day.");
+        }
+        arrive(room, house);
+    }
+
     void move(Room room, House mover, double x, double y) {
         requireTurn(room, mover);
         if (mover.moved) throw new RuleException("Your army has already moved this turn.");
@@ -244,13 +373,10 @@ final class ThronesGame {
         mover.movementRemaining = Math.max(0, mover.movementRemaining - plan.movementPoints());
         mover.terrain = plan.destinationTerrain();
         mover.hidden = mover.visibleUntilRound < room.round && concealedIn(mover.terrain);
-        House met = room.houses.stream().filter(other -> other.alive && !other.id.equals(mover.id)
-            && !allied(room, mover.id, other.id) && same(mover.x, mover.y, other.x, other.y)).findFirst().orElse(null);
-        if (met != null) {
-            reveal(room, mover);
-            reveal(room, met);
-            room.events.add(mover.leader + " met " + met.leader + "'s army.");
-        } else if (!mover.hidden) {
+        mover.march = null;
+        mover.onWay = false;
+        if (arrive(room, mover)) return;
+        if (!mover.hidden) {
             Castle castle = castleAt(room, mover.x, mover.y);
             String verb = switch (plan.mode()) {
                 case "fly" -> "flew";
@@ -262,9 +388,27 @@ final class ThronesGame {
         }
     }
 
+    /** Reveals both armies if a move ended on an enemy. Returns whether it did. */
+    private boolean arrive(Room room, House mover) {
+        House met = room.houses.stream().filter(other -> other.alive && !other.id.equals(mover.id)
+            && !allied(room, mover.id, other.id) && same(mover.x, mover.y, other.x, other.y)).findFirst().orElse(null);
+        if (met != null) {
+            reveal(room, mover);
+            reveal(room, met);
+            room.events.add(mover.leader + " met " + met.leader + "'s army.");
+            return true;
+        }
+        return false;
+    }
+
     // ------------------------------------------------------------------ battle
 
     void attack(Room room, House attacker, String targetId) {
+        attack(room, attacker, targetId, Battle.Tactic.ASSAULT);
+    }
+
+    /** Attacks an army here, or the castle here, with a tactic (see Battle.Tactic). */
+    void attack(Room room, House attacker, String targetId, Battle.Tactic tactic) {
         requireTurn(room, attacker);
         if (attacker.attacksLeft <= 0) throw new RuleException("Your army has already attacked this turn.");
         List<House> enemies = enemiesAt(room, attacker);
@@ -274,8 +418,9 @@ final class ThronesGame {
                 throw new RuleException("You have a pact with " + targetHouse.name + ". Break it first.");
             }
             if (!enemies.contains(targetHouse)) throw new RuleException("That army is not here.");
+            requireTactic(room, attacker, tactic, false);
             spendAttack(attacker);
-            fight(room, attacker, targetHouse);
+            fight(room, attacker, targetHouse, tactic);
             return;
         }
         Castle castle = room.castles.stream().filter(item -> item.id.equals(targetId)).findFirst()
@@ -289,8 +434,40 @@ final class ThronesGame {
         if (ThronesRules.isDead(attacker.id) && !winter(room)) {
             throw new RuleException("The Dead cannot attack until Winter comes.");
         }
+        requireTactic(room, attacker, tactic, true);
         spendAttack(attacker);
-        siege(room, attacker, castle);
+        siege(room, attacker, castle, tactic);
+    }
+
+    private void requireTactic(Room room, House attacker, Battle.Tactic tactic, boolean againstWalls) {
+        String refusal = tactic.refusal(againstWalls, flankSupport(room, attacker));
+        if (refusal != null) throw new RuleException(refusal);
+    }
+
+    /** Whether a partner's army stands within reach to fall on the enemy's flank. */
+    boolean flankSupport(Room room, House attacker) {
+        return room.houses.stream().anyMatch(other -> other.alive && other != attacker
+            && allied(room, attacker.id, other.id)
+            && ThronesMap.distance(other.x, other.y, attacker.x, attacker.y) <= Battle.FLANK_REACH);
+    }
+
+    /** After a failed attack: a probe pulls back unharmed; a charge loses one more unit if it can spare one. */
+    private static String spareLoss(House attacker, Battle.Tactic tactic) {
+        if (tactic.safeOnFail()) return " The probe pulled back without loss.";
+        if (tactic.extraLossOnFail() > 0 && attacker.alive && attacker.units > 0) {
+            attacker.units -= 1;
+            return " The broken charge cost " + attacker.leader + " another unit.";
+        }
+        return "";
+    }
+
+    private static String tacticNote(House attacker, Battle.Tactic tactic) {
+        return switch (tactic) {
+            case CHARGE -> attacker.leader + " charged. ";
+            case FLANK -> attacker.leader + "'s ally fell on the enemy's flank. ";
+            case PROBE -> attacker.leader + " probed the enemy's lines. ";
+            default -> "";
+        };
     }
 
     private static void spendAttack(House attacker) {
@@ -304,13 +481,19 @@ final class ThronesGame {
     }
 
     void fight(Room room, House attacker, House defender) {
+        fight(room, attacker, defender, Battle.Tactic.ASSAULT);
+    }
+
+    void fight(Room room, House attacker, House defender, Battle.Tactic tactic) {
         List<House> helpers = room.houses.stream().filter(other -> other.alive && other != defender
             && other != attacker && allied(room, defender.id, other.id) && same(other.x, other.y, defender.x, defender.y))
             .toList();
-        int defenseDice = dice(room, defender) + helpers.stream().mapToInt(helper -> helper.units).sum();
-        int attackModifier = attackModifier(room, attacker, defender.id, null);
+        int defenseDice = tactic.defenseDice(dice(room, defender) + helpers.stream().mapToInt(helper -> helper.units).sum());
+        int attackModifier = attackModifier(room, attacker, defender.id, null) + tactic.attackBonus();
         int defenseModifier = defenseModifier(room, defender, attacker);
         Battle.Result result = Battle.roll(dice(room, attacker), attackModifier, defenseDice, defenseModifier, d6);
+        attacker.shaken = false;
+        defender.shaken = false;
         reveal(room, attacker);
         reveal(room, defender);
         if (ThronesRules.isDead(defender.id)) forge(room, attacker);
@@ -322,14 +505,17 @@ final class ThronesGame {
         House loser = result.attackerWon() ? defender : attacker;
         BattleLog log = log(room, attacker, defender.id, defender.leader + " (" + defender.name + ")", result,
             attackModifier, defenseModifier);
-        String note = describe(room, attacker.leader, defender.leader, result);
+        log.tactic = tactic == Battle.Tactic.ASSAULT ? null : tactic.label;
+        String note = tacticNote(attacker, tactic) + describe(room, attacker.leader, defender.leader, result);
         if (!helpers.isEmpty()) {
             note += " " + helpers.stream().map(helper -> helper.name).collect(Collectors.joining(", "))
                 + " fought beside " + defender.name + ".";
         }
         room.events.add(note);
         boolean moonDoor = loser == attacker && atPlace(defender.x, defender.y, ThronesRules.THE_EYRIE);
-        loseUnits(room, loser, moonDoor ? 2 : 1, winner);
+        boolean repelled = loser == attacker;
+        loseUnits(room, loser, repelled && tactic.safeOnFail() ? 0 : moonDoor ? 2 : 1, winner);
+        if (repelled) note += spareLoss(attacker, tactic);
         if (moonDoor && attacker.alive) room.events.add("The Moon Door: " + attacker.leader + " lost 2 units at the Eyrie.");
         armyOfTheDead(room, winner);
         log.attackerUnits = attacker.units;
@@ -341,10 +527,15 @@ final class ThronesGame {
     }
 
     void siege(Room room, House attacker, Castle castle) {
-        int attackModifier = attackModifier(room, attacker, castle.owner, castle);
+        siege(room, attacker, castle, Battle.Tactic.ASSAULT);
+    }
+
+    void siege(Room room, House attacker, Castle castle, Battle.Tactic tactic) {
+        int attackModifier = attackModifier(room, attacker, castle.owner, castle) + tactic.attackBonus();
         int defenseModifier = castleDefenseModifier(room, castle);
-        Battle.Result result = Battle.roll(dice(room, attacker), attackModifier, Math.max(1, castle.units),
+        Battle.Result result = Battle.roll(dice(room, attacker), attackModifier, tactic.defenseDice(Math.max(1, castle.units)),
             defenseModifier, d6);
+        attacker.shaken = false;
         reveal(room, attacker);
         if (ThronesRules.isDead(castle.owner)) forge(room, attacker);
         BattleLog log = log(room, attacker, castle.id, castle.name, result, attackModifier, defenseModifier);
@@ -375,11 +566,13 @@ final class ThronesGame {
         } else {
             log.captured = false;
             boolean moonDoor = ThronesRules.THE_EYRIE.equals(castle.name);
-            outcome = castle.name + " held." + (moonDoor ? " The Moon Door: the attackers lose 2 units." : "");
+            outcome = castle.name + " held." + (moonDoor && !tactic.safeOnFail() ? " The Moon Door: the attackers lose 2 units." : "");
             House owner = ThronesRules.NEUTRAL.equals(castle.owner) ? null : house(room, castle.owner);
-            loseUnits(room, attacker, moonDoor ? 2 : 1, owner);
+            loseUnits(room, attacker, tactic.safeOnFail() ? 0 : moonDoor ? 2 : 1, owner);
+            outcome += spareLoss(attacker, tactic);
         }
-        String note = describe(room, attacker.leader, castle.name, result) + " " + outcome;
+        log.tactic = tactic == Battle.Tactic.ASSAULT ? null : tactic.label;
+        String note = tacticNote(attacker, tactic) + describe(room, attacker.leader, castle.name, result) + " " + outcome;
         room.events.add(note);
         log.attackerUnits = attacker.units;
         log.attackerFell = !attacker.alive;
@@ -421,7 +614,8 @@ final class ThronesGame {
     int dice(Room room, House house) {
         int dice = Math.max(1, house.units) + 2 * house.dragons.size();
         if (ThronesRules.DEAD.equals(house.id) && room.iceDragon) dice += 2;
-        return dice;
+        // Trouble on the road: one fewer die in the next battle, never none.
+        return house.shaken ? Math.max(1, dice - 1) : dice;
     }
 
     private int attackModifier(Room room, House attacker, String targetOwner, Castle castle) {
@@ -609,6 +803,7 @@ final class ThronesGame {
         for (Castle castle : room.castles) {
             if (!castle.owner.equals(house.id)) continue;
             int value = ThronesRules.KINGS_LANDING.equals(castle.name) ? 3 : castle.name.equals(house.seat) ? 2 : 1;
+            if (castle.heldTurns >= ThronesRules.SETTLED_TURNS && house.id.equals(castle.heldBy)) value += 1;
             if (winter(room) && ThronesRules.NORTHERN_REGIONS.contains(castle.region)) value -= 1;
             income += Math.max(0, value);
         }
@@ -898,16 +1093,48 @@ final class ThronesGame {
         house.moved = false;
         house.attacked = false;
         house.attacksLeft = 1;
-        house.movementRemaining = house.movementMax;
+        house.movementRemaining = Math.max(0, house.movementMax - house.weary);
+        house.weary = 0;
+        house.trouble = null;
+        if (house.onWay) {
+            house.onWay = false;
+            house.hidden = house.visibleUntilRound < room.round && concealedIn(house.terrain);
+        }
         house.recruitedThisTurn = 0;
         house.screamers = false;
         house.redWeddingTargets = new ArrayList<>();
+        growHoldings(room, house);
         int income = income(room, house);
         if (income > 0) {
             house.gold += income;
             room.events.add(house.name + "'s turn: collected " + income + " gold.");
         } else if (!house.ai) {
             room.events.add(house.name + "'s turn.");
+        }
+    }
+
+    /**
+     * Holdings grow while held: each of the holder's turns counts, every second one musters a
+     * garrison unit (up to the castle's cap), and from the third the castle pays 1 more gold.
+     * Losing a castle starts its count again.
+     */
+    void growHoldings(Room room, House house) {
+        int mustered = 0;
+        for (Castle castle : room.castles) {
+            if (!castle.owner.equals(castle.heldBy)) {
+                castle.heldBy = castle.owner;
+                castle.heldTurns = 0;
+            }
+            if (!castle.owner.equals(house.id) || ThronesRules.isDead(house.id)) continue;
+            castle.heldTurns += 1;
+            if (castle.heldTurns % ThronesRules.MUSTER_EVERY_TURNS == 0
+                    && castle.units < ThronesRules.musterCap(castle.name, castle.kind)) {
+                castle.units += 1;
+                mustered += 1;
+            }
+        }
+        if (mustered > 0) {
+            room.events.add(house.name + "'s castles mustered " + mustered + (mustered == 1 ? " new levy." : " new levies."));
         }
     }
 
@@ -930,7 +1157,7 @@ final class ThronesGame {
         if (room.round >= ThronesRules.DRAGON_HATCH_ROUND) hatchDragons(room);
         if (room.round >= 2) drawFate(room);
         for (House house : room.houses) {
-            if (house.alive && house.visibleUntilRound < room.round) house.hidden = concealedIn(house.terrain);
+            if (house.alive && !house.onWay && house.visibleUntilRound < room.round) house.hidden = concealedIn(house.terrain);
         }
     }
 
@@ -1120,6 +1347,9 @@ final class ThronesGame {
         if (!"campaign".equals(room.status)) throw new RuleException("The game is not in progress.");
         if (!house.alive) throw new RuleException(house.name + " is no more.");
         if (current(room) != house) throw new RuleException("It is not your turn.");
+        if (house.trouble != null) {
+            throw new RuleException("First decide what to do about the trouble on the " + house.trouble.name + ".");
+        }
     }
 
     static House house(Room room, String id) {
@@ -1139,13 +1369,47 @@ final class ThronesGame {
         return room.castles.stream().filter(castle -> same(castle.x, castle.y, x, y)).findFirst().orElse(null);
     }
 
+    /**
+     * Moves a game saved on an older map onto the current one: castles go to their new places,
+     * armies to the castle they were at or nearest to. Castles the map no longer has are dropped.
+     */
+    void moveToCurrentMap(Room room) {
+        if (room.mapVersion >= ThronesRules.MAP_VERSION) return;
+        room.mapVersion = ThronesRules.MAP_VERSION;
+        room.mapWidthMiles = ThronesRules.DEFAULT_MAP_MILES;
+        room.snowLine = Math.max(ThronesRules.SNOW_LINE_START, Math.min(ThronesRules.SNOW_LINE_MAX, room.snowLine - 1.5));
+        room.castles.removeIf(castle -> map.places().stream().noneMatch(place -> place.name().equals(castle.name)));
+        if (room.castles.isEmpty()) return;
+        for (House house : room.houses) {
+            if (!house.alive) continue;
+            // The old map was 2:1, so its north-south percentages were half as long.
+            Castle nearest = room.castles.stream().min(Comparator.comparingDouble(castle ->
+                Math.hypot(castle.x - house.x, (castle.y - house.y) * 0.5))).orElseThrow();
+            // The Dead go home unless the Wall is already down, so none of them start on it.
+            boolean home = ThronesRules.isDead(house.id) && !room.wallBreached;
+            ThronesMap.Place place = map.place(home ? ThronesRules.DEAD_HOME : nearest.name);
+            house.x = place.x();
+            house.y = place.y();
+        }
+        for (Castle castle : room.castles) {
+            ThronesMap.Place place = map.place(castle.name);
+            castle.x = place.x();
+            castle.y = place.y();
+            castle.port = place.port();
+        }
+        for (House house : room.houses) {
+            if (house.alive) house.terrain = terrainAt(room, house.x, house.y, house.id);
+        }
+        room.events.add("The maps have been redrawn. Every army stands at the castle nearest its last camp.");
+    }
+
     private boolean atPlace(double x, double y, String name) {
         ThronesMap.Place place = map.place(name);
         return same(x, y, place.x(), place.y());
     }
 
-    /** Destinations close to a castle or an army land on it, so armies meet there exactly. */
-    double[] snap(Room room, double x, double y) {
+    /** Destinations close to a castle or another army land on it, so armies meet there exactly. */
+    double[] snap(Room room, House mover, double x, double y) {
         double[] best = null;
         double bestDistance = ThronesRules.SNAP_REACH;
         for (Castle castle : room.castles) {
@@ -1166,7 +1430,7 @@ final class ThronesGame {
         }
         if (best == null) {
             for (House house : room.houses) {
-                if (!house.alive || house.hidden) continue;
+                if (!house.alive || house.hidden || house == mover) continue;
                 double distance = ThronesMap.distance(x, y, house.x, house.y);
                 if (distance <= bestDistance * 0.6) {
                     bestDistance = distance;
@@ -1194,7 +1458,7 @@ final class ThronesGame {
 
     String terrainAt(Room room, double x, double y, String houseId) {
         return MovementPathCalculator.calculate(x, y, x, y, room.mapWidthMiles, Double.NaN, Double.NaN,
-            terrain(room), Map.of()).destinationTerrain();
+            terrain(room), Map.of(), ThronesMap.HEIGHT_RATIO).destinationTerrain();
     }
 
     private static Map<String, Double> rateOverrides(House mover) {

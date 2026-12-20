@@ -55,6 +55,11 @@ final class ThronesBot {
         new ThronesBot(game, map, room, bot, random).play();
     }
 
+    /** One march towards a spot, as a bot makes it (for tests). */
+    static void marchTowards(ThronesGame game, ThronesMap map, Room room, House bot, Random random, double x, double y) {
+        new ThronesBot(game, map, room, bot, random).march(x, y);
+    }
+
     /**
      * Whether a bot accepts {@code from}'s invitation to join forces: when it is outnumbered by
      * enemies near it, or when the Dead are on the march or close by. Easy bots also say yes on a
@@ -223,10 +228,32 @@ final class ThronesBot {
                 }
             }
         }
+        // A road or river, when it gets the army clearly closer than the wilds would.
+        double wildsLeft = best == null ? ThronesMap.distance(bot.x, bot.y, x, y) : ThronesMap.distance(best.x(), best.y(), x, y);
+        TravelNetwork.Journey road = null;
+        for (TravelNetwork.Kind kind : TravelNetwork.Kind.values()) {
+            TravelNetwork.Journey journey = game.journey(room, bot, x, y, kind);
+            if (journey == null) continue;
+            double left = ThronesMap.distance(journey.end()[0], journey.end()[1], x, y);
+            if (left < wildsLeft - 0.5 && (road == null
+                || left < ThronesMap.distance(road.end()[0], road.end()[1], x, y))) road = journey;
+        }
+        if (road != null) {
+            String way = road.kind().key();
+            act(() -> game.move(room, bot, x, y, way));
+            if (bot.trouble != null) answerTrouble();
+            return;
+        }
         if (best == null || ThronesMap.distance(bot.x, bot.y, best.x(), best.y()) < 0.3) return;
         double toX = best.x();
         double toY = best.y();
         act(() -> game.move(room, bot, toX, toY));
+    }
+
+    /** Presses on through trouble unless it would cost one of a few remaining units. */
+    private void answerTrouble() {
+        boolean pressOn = hard ? !(RoadTroubles.UNIT.equals(bot.trouble.cost) && bot.units <= 2) : random.nextBoolean();
+        act(() -> game.settleTrouble(room, bot, pressOn));
     }
 
     private MovePlan affordable(double x, double y) {

@@ -42,3 +42,7 @@ terrain/backups/
 
 # Background music is a personal file (copyrighted); never commit or deploy it
 frontend/public/music/
+
+# Westeros map upscales: rebuilt from maps/westeros-v2/painted; level2 is hundreds of MB
+maps/westeros-v2/levels/
+maps/westeros-v2/pieces/

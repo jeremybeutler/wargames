@@ -1,359 +1,448 @@
 {
- "_comment": "Campaign data for the Westeros map art (maps/westeros/source-art.webp, 1774 x 887). Coordinates are percentages of the map. Places sit on the castles and cities painted in the art; the Wall follows the painted Wall. scripts/build_westeros_map.py turns this into the game's map files.",
+ "_comment": "Campaign data for the square Westeros map, in map %: places and the Wall on the painted castles, guide points along the painted rivers, and 'painted', the half-width of the larger castles. Read by scripts/build_westeros_map.py and scripts/generate_terrain.py.",
  "size": {
-  "width": 1774,
-  "height": 887
+  "width": 2048,
+  "height": 2048
  },
  "wall": [
-  [
-   12.8,
-   15.45
-  ],
-  [
-   19.17,
-   13.92
-  ],
-  [
-   25.54,
-   12.4
-  ]
+  [17.5, 14.6],
+  [27, 13.05],
+  [39.1, 11.9],
+  [50, 10.6],
+  [54.1, 10.4]
  ],
  "places": [
   {
    "name": "The Lands of Always Winter",
    "kind": "dead",
-   "x": 18.6,
-   "y": 5.07,
+   "x": 38.2,
+   "y": 3.57,
    "region": "Beyond the Wall"
   },
   {
    "name": "The Fist of the First Men",
    "kind": "landmark",
-   "x": 14.37,
-   "y": 11.27,
+   "x": 26.5,
+   "y": 8.2,
    "region": "Beyond the Wall"
   },
   {
    "name": "Craster's Keep",
    "kind": "landmark",
-   "x": 18.6,
-   "y": 11.95,
+   "x": 40.5,
+   "y": 7.3,
    "region": "Beyond the Wall"
   },
   {
    "name": "Hardhome",
    "kind": "landmark",
-   "x": 24.8,
-   "y": 10.37,
+   "x": 49.6,
+   "y": 7.5,
    "region": "Beyond the Wall",
    "port": true
   },
   {
    "name": "The Shadow Tower",
    "kind": "castle",
-   "x": 13.81,
-   "y": 15.11,
+   "x": 27,
+   "y": 12.9,
    "region": "The Wall"
   },
   {
    "name": "Castle Black",
    "kind": "castle",
-   "x": 19.17,
-   "y": 13.87,
+   "x": 39.1,
+   "y": 11.7,
    "region": "The Wall"
   },
   {
    "name": "Eastwatch-by-the-Sea",
    "kind": "castle",
-   "x": 24.69,
-   "y": 12.74,
+   "x": 50,
+   "y": 10.4,
    "region": "The Wall",
    "port": true
   },
   {
    "name": "Last Hearth",
    "kind": "castle",
-   "x": 22.83,
-   "y": 19.17,
+   "x": 46.66,
+   "y": 17.67,
    "region": "The North"
   },
   {
    "name": "Deepwood Motte",
    "kind": "castle",
-   "x": 12.01,
-   "y": 23.11,
+   "x": 25.02,
+   "y": 21.61,
    "region": "The North"
   },
   {
    "name": "Winterfell",
    "kind": "seat",
-   "x": 19.17,
-   "y": 24.01,
-   "region": "The North"
+   "x": 38.8,
+   "y": 22.5,
+   "region": "The North",
+   "painted": 3.1
   },
   {
    "name": "The Dreadfort",
    "kind": "castle",
-   "x": 26.1,
-   "y": 25.59,
+   "x": 53.2,
+   "y": 24.09,
    "region": "The North"
   },
   {
    "name": "Torrhen's Square",
    "kind": "castle",
-   "x": 10.54,
-   "y": 30.1,
+   "x": 22.08,
+   "y": 28.6,
    "region": "The North"
   },
   {
    "name": "White Harbor",
    "kind": "castle",
-   "x": 22.15,
-   "y": 30.1,
+   "x": 45.3,
+   "y": 28.6,
    "region": "The North",
    "port": true
   },
   {
    "name": "Moat Cailin",
    "kind": "castle",
-   "x": 16.91,
-   "y": 35.85,
+   "x": 34.82,
+   "y": 34.35,
    "region": "The North"
   },
   {
    "name": "The Twins",
    "kind": "castle",
-   "x": 17.02,
-   "y": 40.92,
+   "x": 35.04,
+   "y": 39.42,
    "region": "The Riverlands"
   },
   {
    "name": "Riverrun",
    "kind": "castle",
-   "x": 13.64,
-   "y": 45.89,
+   "x": 28.28,
+   "y": 44.39,
    "region": "The Riverlands"
   },
   {
    "name": "Harrenhal",
    "kind": "castle",
-   "x": 20.29,
-   "y": 48.48,
+   "x": 41.58,
+   "y": 46.98,
    "region": "The Riverlands"
   },
   {
    "name": "Stoney Sept",
    "kind": "town",
-   "x": 14.66,
-   "y": 54.45,
+   "x": 30.32,
+   "y": 52.95,
    "region": "The Riverlands"
   },
   {
    "name": "The Eyrie",
    "kind": "castle",
-   "x": 27.79,
-   "y": 39.8,
+   "x": 56.58,
+   "y": 38.3,
    "region": "The Vale"
   },
   {
    "name": "Pyke",
    "kind": "seat",
-   "x": 5.47,
-   "y": 41.38,
+   "x": 11.94,
+   "y": 39.88,
    "region": "The Iron Islands",
    "port": true
   },
   {
    "name": "Casterly Rock",
    "kind": "seat",
-   "x": 7.5,
-   "y": 55.58,
-   "region": "The Westerlands"
+   "x": 16.0,
+   "y": 54.08,
+   "region": "The Westerlands",
+   "painted": 3.2
   },
   {
    "name": "Lannisport",
    "kind": "town",
-   "x": 6.37,
-   "y": 64.26,
+   "x": 13.74,
+   "y": 62.76,
    "region": "The Westerlands",
    "port": true
   },
   {
    "name": "King's Landing",
    "kind": "capital",
-   "x": 25.93,
-   "y": 58.62,
+   "x": 52.8,
+   "y": 56.6,
    "region": "The Crownlands",
-   "port": true
+   "port": true,
+   "painted": 6.1
   },
   {
    "name": "Dragonstone",
    "kind": "seat",
-   "x": 32.3,
-   "y": 52.65,
+   "x": 65.6,
+   "y": 51.15,
    "region": "The Crownlands",
    "port": true
   },
   {
    "name": "Bitterbridge",
    "kind": "town",
-   "x": 15.95,
-   "y": 66.85,
+   "x": 32.9,
+   "y": 65.35,
    "region": "The Reach"
   },
   {
    "name": "Highgarden",
    "kind": "seat",
-   "x": 16.52,
-   "y": 74.07,
+   "x": 34.3,
+   "y": 72.1,
    "region": "The Reach"
   },
   {
    "name": "Oldtown",
    "kind": "castle",
-   "x": 6.2,
-   "y": 77.79,
+   "x": 13.4,
+   "y": 76.29,
    "region": "The Reach",
    "port": true
   },
   {
    "name": "Storm's End",
    "kind": "castle",
-   "x": 26.1,
-   "y": 76.66,
+   "x": 53.2,
+   "y": 75.16,
    "region": "The Stormlands",
    "port": true
   },
   {
    "name": "Yronwood",
    "kind": "castle",
-   "x": 18.6,
-   "y": 89.06,
+   "x": 37.7,
+   "y": 87.3,
    "region": "Dorne"
   },
   {
    "name": "Starfall",
    "kind": "castle",
-   "x": 10.71,
-   "y": 91.66,
+   "x": 23.3,
+   "y": 89.5,
    "region": "Dorne",
    "port": true
   },
   {
    "name": "Sunspear",
    "kind": "seat",
-   "x": 28.18,
-   "y": 87.6,
+   "x": 57.36,
+   "y": 86.1,
    "region": "Dorne",
    "port": true
   },
   {
    "name": "Braavos",
    "kind": "city",
-   "x": 40.87,
-   "y": 19.73,
+   "x": 75,
+   "y": 13.2,
    "region": "Essos",
    "port": true
   },
   {
    "name": "Pentos",
    "kind": "city",
-   "x": 39.74,
-   "y": 39.46,
+   "x": 74.9,
+   "y": 37.45,
    "region": "Essos",
    "port": true
   },
   {
    "name": "Norvos",
    "kind": "city",
-   "x": 58.06,
-   "y": 38.9,
+   "x": 84,
+   "y": 36.6,
    "region": "Essos"
   },
   {
    "name": "Qohor",
    "kind": "city",
-   "x": 64.54,
-   "y": 35.17,
-   "region": "Essos"
+   "x": 87.53,
+   "y": 32.35,
+   "region": "Essos",
+   "painted": 3.5
   },
   {
    "name": "Myr",
    "kind": "city",
-   "x": 43.97,
-   "y": 58.06,
+   "x": 77.06,
+   "y": 59.6,
    "region": "Essos",
    "port": true
   },
   {
    "name": "Tyrosh",
    "kind": "city",
-   "x": 38.61,
-   "y": 62.8,
+   "x": 74.33,
+   "y": 65.24,
    "region": "Essos",
    "port": true
   },
   {
    "name": "Lys",
    "kind": "city",
-   "x": 40.3,
-   "y": 72.72,
+   "x": 74.6,
+   "y": 76.5,
    "region": "Essos",
    "port": true
   },
   {
    "name": "Volantis",
    "kind": "city",
-   "x": 54.11,
-   "y": 73.28,
+   "x": 82.1,
+   "y": 77.3,
    "region": "Essos",
    "port": true
   },
   {
    "name": "Valyria",
    "kind": "landmark",
-   "x": 62.01,
-   "y": 78.58,
+   "x": 90.9,
+   "y": 84.8,
    "region": "Essos"
   },
   {
    "name": "Astapor",
    "kind": "city",
-   "x": 67.64,
-   "y": 62.8,
+   "x": 89.11,
+   "y": 65.24,
    "region": "Slaver's Bay",
    "port": true
   },
   {
    "name": "Yunkai",
    "kind": "city",
-   "x": 74.41,
-   "y": 57.72,
+   "x": 92.56,
+   "y": 59.19,
    "region": "Slaver's Bay",
    "port": true
   },
   {
    "name": "Meereen",
    "kind": "city",
-   "x": 83.15,
-   "y": 53.55,
+   "x": 97.01,
+   "y": 54.23,
    "region": "Slaver's Bay",
    "port": true
-  },
-  {
-   "name": "Vaes Dothrak",
-   "kind": "city",
-   "x": 85.68,
-   "y": 23.34,
-   "region": "Essos"
-  },
-  {
-   "name": "Qarth",
-   "kind": "city",
-   "x": 94.7,
-   "y": 71.82,
-   "region": "Essos",
-   "port": true
   }
+ ],
+ "rivers": [
+  [
+   [46.45, 19.54],
+   [43.46, 21.13],
+   [40.67, 25.12],
+   [42.19, 26.91],
+   [41.27, 29.51],
+   [42.26, 31.9],
+   [39.87, 33.89],
+   [35.89, 35.29]
+  ],
+  [
+   [24.32, 29.7],
+   [27.51, 31.1],
+   [27.11, 32.7],
+   [29.51, 34.09],
+   [33.09, 35.09],
+   [35.89, 35.49],
+   [37.48, 36.68],
+   [37.08, 38.28],
+   [39.87, 39.87],
+   [37.08, 41.07],
+   [36.48, 43.06],
+   [37.48, 44.86],
+   [39.87, 45.85],
+   [40.47, 46.85]
+  ],
+  [
+   [43.06, 47.65],
+   [47.85, 48.44],
+   [51.44, 48.96]
+  ],
+  [
+   [40.27, 48.33],
+   [35.89, 49.04],
+   [33.49, 51.79],
+   [32.3, 54.19],
+   [34.09, 55.38],
+   [34.69, 56.98],
+   [36.28, 57.97],
+   [35.09, 59.37],
+   [33.89, 60.37],
+   [33.89, 61.56],
+   [32.3, 62.36]
+  ],
+  [
+   [35.49, 17.42],
+   [31.9, 17.54],
+   [31.1, 18.34],
+   [31.3, 19.94],
+   [28.71, 20.93]
+  ],
+  [
+   [32.3, 54.39],
+   [35.89, 54.39],
+   [40.27, 54.98],
+   [41.47, 56.38],
+   [41.07, 57.58],
+   [41.67, 59.37],
+   [40.67, 60.17],
+   [35.49, 59.57]
+  ],
+  [
+   [40.67, 60.17],
+   [40.47, 61.96],
+   [36.68, 63.36],
+   [35.09, 63.76]
+  ],
+  [
+   [31.1, 66.15],
+   [27.51, 66.95],
+   [24.72, 67.15],
+   [21.73, 68.74],
+   [21.73, 69.94],
+   [19.94, 70.53],
+   [19.14, 72.33],
+   [15.15, 74.32],
+   [14.27, 75.04]
+  ],
+  [
+   [21.73, 69.94],
+   [25.52, 70.53],
+   [28.71, 71.73],
+   [31.5, 72.01],
+   [35.89, 71.33],
+   [40.27, 70.33],
+   [43.06, 69.62],
+   [47.05, 69.54]
+  ],
+  [
+   [38.28, 75.72],
+   [35.49, 76.71],
+   [32.7, 77.71],
+   [30.7, 79.7],
+   [25.92, 80.5],
+   [23.92, 82.89],
+   [22.33, 84.69],
+   [22.13, 86.08],
+   [23.33, 87.28]
+  ],
+  [
+   [18.34, 75.52],
+   [22.33, 76.32],
+   [27.11, 77.11],
+   [32.3, 77.71]
+  ]
  ]
 }

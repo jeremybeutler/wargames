@@ -19,12 +19,14 @@ import org.wargames.model.TerrainRegion;
  * westeros-map.json (scripts/build_westeros_map.py), westeros-terrain.json and
  * westeros-land-mask.png (scripts/generate_terrain.py --profile westeros).
  *
- * Coordinates are map percentages. The map is 2:1, like Middle-earth's, so a distance in
- * "% of map width" is hypot(dx, dy / 2).
+ * Coordinates are map percentages. The map is square (HEIGHT_RATIO), unlike Middle-earth's 2:1.
  */
 @Component
 public class ThronesMap {
     record Place(String name, String kind, double x, double y, String region, boolean port) {}
+
+    /** The map's height over its width; westeros-map.json must agree. */
+    static final double HEIGHT_RATIO = 1.0;
 
     private final List<Place> places;
     private final List<double[]> wall;
@@ -38,6 +40,10 @@ public class ThronesMap {
     }
 
     ThronesMap(JsonNode map, JsonNode terrainJson, BufferedImage mask) {
+        double ratio = map.get("height").asDouble() / map.get("width").asDouble();
+        if (Math.abs(ratio - HEIGHT_RATIO) > 0.001) {
+            throw new IllegalStateException("westeros-map.json has height/width " + ratio + ", expected " + HEIGHT_RATIO);
+        }
         List<Place> loaded = new ArrayList<>();
         for (JsonNode place : map.get("places")) {
             loaded.add(new Place(place.get("name").asText(), place.get("kind").asText(),
@@ -82,7 +88,7 @@ public class ThronesMap {
 
     /** Distance in % of map width. */
     static double distance(double x1, double y1, double x2, double y2) {
-        return Math.hypot(x1 - x2, (y1 - y2) * 0.5);
+        return Math.hypot(x1 - x2, (y1 - y2) * HEIGHT_RATIO);
     }
 
     boolean isLand(double x, double y) {
@@ -98,7 +104,7 @@ public class ThronesMap {
             double r = reach * ring / 4;
             for (int step = 0; step < 16; step++) {
                 double angle = Math.PI * 2 * step / 16;
-                if (!isLand(x + Math.cos(angle) * r, y + Math.sin(angle) * r * 2)) return true;
+                if (!isLand(x + Math.cos(angle) * r, y + Math.sin(angle) * r / HEIGHT_RATIO)) return true;
             }
         }
         return false;

@@ -60,8 +60,8 @@ def pyramid(folder_name, sources):
     levels = []
     for number, source in enumerate(sources, 1):
         image = Image.open(source).convert('RGB')
-        if image.width % PYRAMID_TILE or image.height % PYRAMID_TILE or image.width != 2 * image.height:
-            sys.exit(f'{source}: expected a 2:1 image in multiples of {PYRAMID_TILE} px, got {image.width} x {image.height}')
+        if image.width % PYRAMID_TILE or image.height % PYRAMID_TILE:
+            sys.exit(f'{source}: expected an image in multiples of {PYRAMID_TILE} px, got {image.width} x {image.height}')
         cols, rows = image.width // PYRAMID_TILE, image.height // PYRAMID_TILE
         size = cut(image, out / str(number), cols, rows)
         levels.append({'level': number, 'width': image.width, 'height': image.height,

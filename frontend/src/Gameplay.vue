@@ -1,7 +1,12 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { playSound, soundOn, toggleSound, unlockAudio } from './sounds.js'
+import TacticPicker from './TacticPicker.vue'
+import { FLANK_REACH, TACTICS, usableTactic } from './tactics.js'
 import QRCode from 'qrcode'
 import TableTalk from './TableTalk.vue'
+import { fromHere, march, pickWay, svgPoints, wildTrack } from './march.js'
+import TroubleCard from './TroubleCard.vue'
 
 const emit = defineEmits(['open-map-editor', 'open-thrones'])
 const roster = [
@@ -67,7 +72,7 @@ const joinCode = ref('')
 const code = ref('')
 const playerName = ref('')
 const hostName = ref('')
-const mapWidthMiles = ref(1000)
+const mapWidthMiles = ref(1200)
 const playerCount = ref(6)
 // Table talk for the game, chosen by the host: off, text, voice or both.
 const chatMode = ref('text')
@@ -104,6 +109,10 @@ const movementMode = ref(false)
 const destination = ref(null)
 const movementPreview = ref(null)
 const movementPreviewLoading = ref(false)
+// The ways to make the move being planned: the wilds, and a road or river where one is quicker.
+const moveWays = ref([])
+// Roads and rivers drawn on the map.
+const mapWays = ref([])
 const mapStage = ref(null)
 const mapWorld = ref(null)
 const MIN_MAP_ZOOM = 1
@@ -230,13 +239,13 @@ const campaignMapMarkers = computed(() => tileMapMarkers([
   visibleParties.value.filter(party => travelPositions.value[party.id]).map(party => {
     const at = travelPositions.value[party.id]
     return { id: party.id, key: `party:${party.id}`, kind: 'party', party, x: at.x, y: at.y,
-      style: { left: `${at.x}%`, top: `${at.y}%` }, travelling: true }
+      style: { left: `${at.x}%`, top: `${at.y}%`, marginTop: `${-at.lift}px` }, travelling: true }
   }),
 ))
 
 // ---------- Movement animation: parties glide along their route, tracing a line ----------
-// Moves are straight lines on the map, so the route is drawn from where a party stood to
-// where it ends up. Each trail fades away a few seconds after the party arrives.
+// A road or river march comes with its path from the server; a move through the wilds is drawn
+// from where the party stood to where it ends up. Trails fade a few seconds after arrival.
 const travelPositions = ref({})
 const travelTrails = ref([])
 let lastPartyPositions = null
@@ -244,21 +253,13 @@ let travelFrame = 0
 const TRAIL_FADE_MS = 3200
 const prefersReducedMotion = typeof window !== 'undefined'
   && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-function travelDuration(from, to) {
-  const distance = Math.hypot(to.x - from.x, (to.y - from.y) * scaleRatio)
-  return Math.min(2600, 900 + distance * 90)
-}
-function easeInOut(t) {
-  return t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2
-}
 function stepTravel(now) {
   const positions = {}
   const trails = []
   for (const trail of travelTrails.value) {
     const elapsed = now - trail.start
     const t = Math.min(1, Math.max(0, elapsed / trail.duration))
-    const eased = easeInOut(t)
-    const head = { x: trail.from.x + (trail.to.x - trail.from.x) * eased, y: trail.from.y + (trail.to.y - trail.from.y) * eased }
+    const head = trail.march.at(t)
     if (t < 1) positions[trail.id] = head
     const fade = t < 1 ? 1 : Math.max(0, 1 - (elapsed - trail.duration) / TRAIL_FADE_MS)
     if (fade > 0) trails.push({ ...trail, head, opacity: fade })
@@ -270,7 +271,7 @@ function stepTravel(now) {
 watch(() => game.value?.parties, parties => {
   const next = {}
   for (const party of parties || []) {
-    if (party.x !== null && party.alive) next[party.id] = { x: party.x, y: party.y, team: party.team }
+    if (party.x !== null && party.alive) next[party.id] = { x: party.x, y: party.y, team: party.team, march: party.march }
   }
   const previous = lastPartyPositions
   lastPartyPositions = next
@@ -279,16 +280,28 @@ watch(() => game.value?.parties, parties => {
   const now = performance.now()
   const started = []
   for (const [id, to] of Object.entries(next)) {
-    const from = travelPositions.value[id] || previous[id]
-    if (!from || Math.hypot(to.x - from.x, to.y - from.y) < 0.05) continue
-    started.push({ id, from: { x: from.x, y: from.y }, to: { x: to.x, y: to.y }, start: now,
-      duration: travelDuration(from, to), team: to.team === 'Free Peoples' ? 'free' : 'dark', head: from, opacity: 1 })
+    // Nothing new since the last refresh, so a march already under way carries on.
+    if (previous[id] && Math.hypot(to.x - previous[id].x, to.y - previous[id].y) < 0.05) continue
+    const before = travelPositions.value[id] || previous[id]
+    // A party nobody could see steps into view where it joined the road.
+    const along = to.march?.round === game.value.round ? to.march.path : null
+    if (!before && !along) continue
+    const path = along?.length > 1 ? fromHere(along, before) : before && wildTrack([before.x, before.y], [to.x, to.y], scaleRatio)
+    if (!path) continue
+    const route = march(path, { ratio: scaleRatio, mapMiles: game.value.mapWidthMiles })
+    started.push({ id, from: { x: path[0][0], y: path[0][1] }, path, march: route, start: now, duration: route.duration,
+      team: to.team === 'Free Peoples' ? 'free' : 'dark', head: route.at(0), opacity: 1 })
   }
   if (!started.length) return
   const startedIds = new Set(started.map(trail => trail.id))
   travelTrails.value = [...travelTrails.value.filter(trail => !startedIds.has(trail.id)), ...started]
+  // Hold them at the start until the first frame, so nobody flashes up at the destination.
+  travelPositions.value = { ...travelPositions.value, ...Object.fromEntries(started.map(trail => [trail.id, trail.head])) }
   if (!travelFrame) travelFrame = window.requestAnimationFrame(stepTravel)
 })
+function wayTrack(way) {
+  return way.way === 'wilds' ? wildTrack(way.path[0], way.path[way.path.length - 1], scaleRatio) : way.path
+}
 watch(() => game.value?.code, () => {
   lastPartyPositions = null
   travelTrails.value = []
@@ -309,6 +322,15 @@ const positionLabel = computed(() => {
   if (!place) return `${party.x.toFixed(1)}, ${party.y.toFixed(1)}`
   return sameMapPoint(party.x, party.y, place.x, place.y) ? place.name : `Near ${place.name}`
 })
+// How the next attack is fought (see tactics.js); a flank needs a teammate's party within reach.
+const tactic = ref('assault')
+const tactics = Object.fromEntries(TACTICS.map(item => [item.key, item.label]))
+const allyNear = computed(() => Boolean(ownParty.value && ownParty.value.x !== null && (game.value?.parties || []).some(other =>
+  other.alive && other.id !== ownParty.value.id && other.team === ownParty.value.team && other.x !== null
+  && Math.hypot(other.x - ownParty.value.x, (other.y - ownParty.value.y) * scaleRatio) <= FLANK_REACH)))
+function targetTactic(target) {
+  return usableTactic(tactic.value, { againstWalls: target?.kind === 'city', allyNear: allyNear.value })
+}
 const contactTargets = computed(() => {
   if (!ownParty.value || !isMyTurn.value) return []
   const defenders = visibleParties.value.filter(party =>
@@ -335,6 +357,12 @@ const contactTargets = computed(() => {
 })
 const canMove = computed(() =>
   isMyTurn.value && !ownParty.value.moved && !ownParty.value.attacked)
+// Trouble on a road or river holds the turn until the player answers it.
+const ownTrouble = computed(() => (isMyTurn.value && ownParty.value.trouble) || null)
+async function answerTrouble(pressOn) {
+  if (!ownTrouble.value) return
+  await submitAction('trouble', { characterId: ownParty.value.id, pressOn })
+}
 
 /** A stronghold's garrison, e.g. "4 / 6"; older saved games have none. */
 function garrison(city) {
@@ -355,7 +383,7 @@ const milesFromMountDoom = computed(() => {
 })
 const canDestroyRing = computed(() =>
   Boolean(ownParty.value?.id === 'frodo' && game.value?.ringHolder === 'frodo'
-    && atMountDoom.value && isMyTurn.value && !game.value.winner))
+    && atMountDoom.value && isMyTurn.value && !ownParty.value.trouble && !game.value.winner))
 
 // ---------- The Ring's burden and heroes' abilities ----------
 const EYE_LABELS = ['The Eye sleeps', 'The Eye glances', 'The Eye stirs', 'The Eye has found him']
@@ -373,7 +401,7 @@ function burdenPipClass(n) {
 const isRingBearer = computed(() =>
   Boolean(ownParty.value?.id === 'frodo' && ownParty.value.alive && game.value?.ringHolder === 'frodo'))
 const canWearRing = computed(() =>
-  isRingBearer.value && isMyTurn.value && !ownParty.value.ringWorn && !ownParty.value.attacked
+  isRingBearer.value && isMyTurn.value && !ownParty.value.trouble && !ownParty.value.ringWorn && !ownParty.value.attacked
     && (game.value.corruption ?? 0) < (game.value.burdenMax ?? 12))
 const onFriendlyStronghold = computed(() => {
   const party = ownParty.value
@@ -381,13 +409,13 @@ const onFriendlyStronghold = computed(() => {
   return game.value.objectives.some(city => city.owner === party.team && Math.hypot(city.x - party.x, city.y - party.y) < 0.5)
 })
 const canRest = computed(() =>
-  isRingBearer.value && isMyTurn.value && !ownParty.value.moved && !ownParty.value.attacked
+  isRingBearer.value && isMyTurn.value && !ownParty.value.trouble && !ownParty.value.moved && !ownParty.value.attacked
     && onFriendlyStronghold.value && (game.value.corruption ?? 0) > 0)
 const ringCost = computed(() => (ownParty.value?.ability?.key === 'faithful' ? 1 : 2))
 const ownAbility = computed(() => ownParty.value?.ability || null)
 const canUseAbility = computed(() => {
   const ability = ownAbility.value
-  if (!ability?.active || ability.used || !isMyTurn.value || game.value.winner) return false
+  if (!ability?.active || ability.used || !isMyTurn.value || ownParty.value.trouble || game.value.winner) return false
   if (['charge', 'dead', 'voice'].includes(ability.key) && ownParty.value.attacked) return false
   if (ability.key === 'rally' && ownParty.value.units >= ownParty.value.initialUnits) return false
   if (ability.key === 'eye' && game.value.ringHolder !== 'frodo') return false
@@ -506,7 +534,10 @@ function closestPlace(x, y) {
 function tileMapMarkers(markers) {
   // Icons keep the same on-screen size at every zoom, so their spacing shrinks in map units.
   const spacing = (isCompact.value ? 24 : 36) / mapZoom.value
-  const clusterRadius = (isCompact.value ? 2.4 : 4.2) / mapZoom.value
+  // Only icons that would overlap on screen are grouped: a party that merely stands near a city
+  // (say, stopped partway down a road) stays where it is, rather than being pulled into the city.
+  const worldWidth = mapWorld.value?.offsetWidth || 1200
+  const clusterRadius = (isCompact.value ? 22 : 30) / (worldWidth * mapZoom.value) * 100
   const clusters = []
   for (const marker of markers) {
     const cluster = clusters.find(items => items.some(item =>
@@ -516,6 +547,19 @@ function tileMapMarkers(markers) {
   }
 
   return clusters.flatMap(cluster => {
+    if (cluster.length === 1) return [{ ...cluster[0], style: { left: `${cluster[0].x}%`, top: `${cluster[0].y}%` } }]
+    // A city (or Mount Doom) stays where it is painted, and the parties there fan out around it.
+    const anchor = cluster.find(marker => marker.kind !== 'party')
+    if (anchor) {
+      const parties = cluster.filter(marker => marker !== anchor)
+      return [{ ...anchor, style: { left: `${anchor.x}%`, top: `${anchor.y}%` } }, ...parties.map((marker, index) => {
+        const angle = -Math.PI / 2 + 0.6 + index * (Math.PI * 2 / Math.max(parties.length, 3))
+        return { ...marker, style: {
+          left: `calc(${anchor.x}% + ${Math.cos(angle) * spacing}px)`,
+          top: `calc(${anchor.y}% + ${Math.sin(angle) * spacing}px)`,
+        } }
+      })]
+    }
     const centerX = cluster.reduce((sum, marker) => sum + marker.x, 0) / cluster.length
     const centerY = cluster.reduce((sum, marker) => sum + marker.y, 0) / cluster.length
     const columns = Math.ceil(Math.sqrt(cluster.length))
@@ -692,6 +736,7 @@ async function loadMapPlaces() {
   const campaign = campaigns.find(item => item.slug === 'middle-earth')
   if (!campaign) throw new Error('The Middle-earth map is unavailable.')
   mapPlaces.value = await apiRequest(`/api/places?campaignId=${campaign.id}`)
+  apiRequest('/api/ways/middle-earth').then(ways => { mapWays.value = ways }).catch(() => {})
 }
 
 async function hostGame() {
@@ -791,6 +836,16 @@ function stopPolling() {
 }
 
 // The host can seat bots in the lobby: one seat at a time, or every open seat at once.
+// AI bots are offered only when the server has an API key for them.
+const aiBots = ref(false)
+async function checkAiBots() {
+  try {
+    aiBots.value = (await apiRequest('/api/bots/ai')).available === true
+  } catch {
+    aiBots.value = false
+  }
+}
+watch(() => isHost.value && game.value?.status === 'lobby', inLobby => { if (inLobby) checkAiBots() }, { immediate: true })
 const openSeatCount = computed(() => (game.value?.seats || []).filter(seat => !seat.connected).length)
 async function addBot(characterId, difficulty) {
   error.value = ''
@@ -877,7 +932,9 @@ async function updateMovementPreview(point) {
       },
     )
     if (requestId === previewRequestId) {
-      movementPreview.value = preview
+      moveWays.value = preview.ways
+      // Start on a road or river that gets there this turn, so the party follows it; else the wilds.
+      movementPreview.value = pickWay(preview.ways)
       // The server may move the destination (e.g. onto Mount Doom's summit); show where it lands.
       if (typeof preview.x === 'number') destination.value = { x: preview.x, y: preview.y }
     }
@@ -886,6 +943,16 @@ async function updateMovementPreview(point) {
   } finally {
     if (requestId === previewRequestId) movementPreviewLoading.value = false
   }
+}
+
+watch(movementPreview, preview => { if (!preview) moveWays.value = [] })
+
+/** What a way costs and gives away, for its button. */
+function wayNote(way) {
+  if (way.remaining < -0.0001) return 'Too far this turn'
+  const points = `${way.movementPoints.toFixed(1)} pts`
+  if (way.way === 'wilds') return points
+  return `${points}${way.complete ? '' : ', stops partway'} · seen by all · 1 in 6 risk`
 }
 
 function startMove() {
@@ -906,7 +973,8 @@ function cancelMove() {
 
 async function confirmMove() {
   if (!ownParty.value || !destination.value) return
-  await submitAction('move', { characterId: ownParty.value.id, x: destination.value.x, y: destination.value.y })
+  await submitAction('move', { characterId: ownParty.value.id, x: destination.value.x, y: destination.value.y,
+    way: movementPreview.value?.way || 'wilds' })
 }
 
 /** Pans so this device's party sits in the middle of the map stage. */
@@ -1157,7 +1225,8 @@ function canAttackMarker(marker) {
 
 async function attack(targetId) {
   if (!ownParty.value) return
-  await submitAction('attack', { characterId: ownParty.value.id, targetId })
+  const target = contactTargets.value.find(item => item.id === targetId)
+  await submitAction('attack', { characterId: ownParty.value.id, targetId, tactic: targetTactic(target) })
 }
 
 async function endTurn() {
@@ -1629,7 +1698,7 @@ async function quickTestFromUrl() {
       const players = Number(params.get('players')) === 8 ? 8 : 6
       const view = await apiRequest('/api/games', {
         method: 'POST',
-        body: JSON.stringify({ playerName: 'Host', mapWidthMiles: 1000, players }),
+        body: JSON.stringify({ playerName: 'Host', mapWidthMiles: 1200, players }),
       })
       window.localStorage.setItem(codeKey, view.code)
       saveGame(view)
@@ -1809,125 +1878,6 @@ watch(isMyTurn, (mine, wasMine) => {
 })
 
 // ---------- Sound effects (synthesized, no audio files) ----------
-function readSoundPref() {
-  // Off unless this device has turned it on.
-  try { return window.localStorage.getItem('wargames:sound') === 'on' } catch { return false }
-}
-const soundOn = ref(readSoundPref())
-function toggleSound() {
-  soundOn.value = !soundOn.value
-  try { window.localStorage.setItem('wargames:sound', soundOn.value ? 'on' : 'off') } catch { /* not saved */ }
-  if (soundOn.value) playSound('chime')
-}
-let audioContext = null
-function getAudio() {
-  if (!audioContext) {
-    const Context = window.AudioContext || window.webkitAudioContext
-    if (!Context) return null
-    audioContext = new Context()
-  }
-  if (audioContext.state === 'suspended') void audioContext.resume()
-  return audioContext
-}
-// Browsers only allow audio after a tap or click, so the first one unlocks it.
-function unlockAudio() {
-  getAudio()
-  window.removeEventListener('pointerdown', unlockAudio)
-}
-function noiseBuffer(audio, seconds) {
-  const buffer = audio.createBuffer(1, Math.ceil(audio.sampleRate * seconds), audio.sampleRate)
-  const data = buffer.getChannelData(0)
-  for (let index = 0; index < data.length; index += 1) data[index] = Math.random() * 2 - 1
-  return buffer
-}
-function envelope(audio, at, peak, attack, decay) {
-  const gain = audio.createGain()
-  gain.gain.setValueAtTime(0.0001, at)
-  gain.gain.exponentialRampToValueAtTime(peak, at + attack)
-  gain.gain.exponentialRampToValueAtTime(0.0001, at + attack + decay)
-  return gain
-}
-function tone(audio, out, { type = 'sine', freq, to, at, attack = 0.01, decay = 0.4, peak = 0.3 }) {
-  const osc = audio.createOscillator()
-  osc.type = type
-  osc.frequency.setValueAtTime(freq, at)
-  if (to) osc.frequency.exponentialRampToValueAtTime(to, at + attack + decay)
-  const gain = envelope(audio, at, peak, attack, decay)
-  osc.connect(gain).connect(out)
-  osc.start(at)
-  osc.stop(at + attack + decay + 0.05)
-}
-function noise(audio, out, { at, seconds = 0.05, freq = 2500, q = 1.2, peak = 0.4, type = 'bandpass' }) {
-  const source = audio.createBufferSource()
-  source.buffer = noiseBuffer(audio, seconds + 0.05)
-  const filter = audio.createBiquadFilter()
-  filter.type = type
-  filter.frequency.value = freq
-  filter.Q.value = q
-  const gain = envelope(audio, at, peak, 0.004, seconds)
-  source.connect(filter).connect(gain).connect(out)
-  source.start(at)
-}
-const sounds = {
-  // Dice tumbling in a cup: a scatter of short clicks.
-  dice(audio, out, now) {
-    for (let index = 0; index < 14; index += 1) {
-      noise(audio, out, { at: now + index * 0.055 + Math.random() * 0.03, seconds: 0.035,
-        freq: 1800 + Math.random() * 2200, peak: 0.25 + Math.random() * 0.25 })
-    }
-  },
-  // Steel on steel.
-  clash(audio, out, now) {
-    noise(audio, out, { at: now, seconds: 0.35, freq: 3500, type: 'highpass', q: 0.7, peak: 0.35 })
-    tone(audio, out, { type: 'triangle', freq: 1270, at: now, decay: 0.7, peak: 0.12 })
-    tone(audio, out, { type: 'triangle', freq: 1893, at: now, decay: 0.55, peak: 0.08 })
-  },
-  // A war horn for a captured stronghold.
-  horn(audio, out, now) {
-    const filter = audio.createBiquadFilter()
-    filter.type = 'lowpass'
-    filter.frequency.value = 900
-    filter.connect(out)
-    tone(audio, filter, { type: 'sawtooth', freq: 147, at: now, attack: 0.12, decay: 1.1, peak: 0.28 })
-    tone(audio, filter, { type: 'sawtooth', freq: 220, at: now + 0.05, attack: 0.15, decay: 1.0, peak: 0.18 })
-  },
-  // The Ring destroyed: a rising, bright chord.
-  victory(audio, out, now) {
-    [261.6, 329.6, 392, 523.3, 659.3].forEach((freq, index) =>
-      tone(audio, out, { type: 'triangle', freq, at: now + index * 0.18, attack: 0.05, decay: 1.8, peak: 0.16 }))
-  },
-  // The Ring seized: a low, falling drone.
-  doom(audio, out, now) {
-    tone(audio, out, { type: 'sawtooth', freq: 110, to: 55, at: now, attack: 0.2, decay: 2.2, peak: 0.2 })
-    tone(audio, out, { type: 'sine', freq: 130.8, to: 65, at: now + 0.1, attack: 0.2, decay: 2.0, peak: 0.2 })
-  },
-  // Three low drum beats as a battle begins.
-  drums(audio, out, now) {
-    [0, 0.32, 0.64].forEach((offset, index) => {
-      tone(audio, out, { freq: index === 2 ? 70 : 82, to: 45, at: now + offset, attack: 0.005, decay: 0.42, peak: index === 2 ? 0.55 : 0.4 })
-      noise(audio, out, { at: now + offset, seconds: 0.08, freq: 180, type: 'lowpass', q: 0.8, peak: 0.25 })
-    })
-  },
-  // The Eye wakes: a deep swell under a rush of wind.
-  eye(audio, out, now) {
-    tone(audio, out, { type: 'sawtooth', freq: 55, to: 41, at: now, attack: 0.5, decay: 2.8, peak: 0.22 })
-    tone(audio, out, { type: 'sine', freq: 82.4, to: 61.7, at: now + 0.1, attack: 0.5, decay: 2.6, peak: 0.2 })
-    noise(audio, out, { at: now, seconds: 1.8, freq: 420, type: 'lowpass', q: 1, peak: 0.28 })
-  },
-  chime(audio, out, now) {
-    tone(audio, out, { freq: 880, at: now, decay: 0.5, peak: 0.15 })
-    tone(audio, out, { freq: 1318.5, at: now + 0.09, decay: 0.6, peak: 0.12 })
-  },
-}
-function playSound(name) {
-  if (!soundOn.value || !sounds[name]) return
-  const audio = getAudio()
-  if (!audio || audio.state !== 'running') return
-  const out = audio.createGain()
-  out.gain.value = 0.7
-  out.connect(audio.destination)
-  sounds[name](audio, out, audio.currentTime + 0.01)
-}
 watch(() => [game.value?.code, game.value?.ringHolder], ([gameCode, holder], previous) => {
   if (!previous || previous[0] !== gameCode || previous[1] !== 'frodo') return
   if (holder === 'destroyed') playSound('victory')
@@ -2010,7 +1960,6 @@ onBeforeUnmount(() => {
   clearBattleTimers()
   compactQuery?.removeEventListener?.('change', onCompactChange)
   window.removeEventListener('pointerdown', unlockAudio)
-  void audioContext?.close()
 })
 </script>
 
@@ -2073,8 +2022,16 @@ onBeforeUnmount(() => {
           <li>Miles per point: plains 15, forest 10, mountains 7.5, volcanic ground 6, along a river 10. Each river crossing costs 1 extra point.</li>
           <li>Ending a move in mountains or on volcanic ground hides your party from the other team and the host's map. Forest hides you half the time. Meeting an enemy reveals both parties.</li>
         </ul>
+        <h3>Roads and rivers</h3>
+        <ul>
+          <li>When you pick a destination, a road or river is offered if it covers at least half the trip and gets you there sooner than the wilds. On one you go 20 miles a point; crossing a river by bridge is free.</li>
+          <li>Roads are for marching in the open: everyone can see you until your next turn (unless the Ring hides the Ring-bearer). If your points run out, you stop partway.</li>
+          <li><b>Trouble on the road:</b> each road or river march has a 1 in 6 chance of trouble partway, different for every leader. Press on and pay its price (3 fewer points next turn, 1 fewer die in your next battle, 1 unit but never your last, or +1 Ring's burden), or stop where you are at no cost.</li>
+          <li>Mount Doom is only reached through the wilds.</li>
+        </ul>
         <h3>Battle</h3>
         <ul>
+          <li><b>Tactics:</b> before you attack, pick how. <b>Assault</b>: no change. <b>Charge</b>: +1 on every die, but a failed charge costs 1 more unit (never your last); parties only, as walls break charges. <b>Flank</b>: with a teammate's party close by, the defender rolls 1 die fewer. <b>Probe</b>: −1 on every die, but a failed probe costs nothing.</li>
           <li>Move onto an enemy party or stronghold, then attack. A party standing on a stronghold must be beaten first.</li>
           <li>Each side rolls one die per army unit. A leader with no units left, or a stronghold with no garrison, rolls one die.</li>
           <li>The higher total wins and ties go to the defender. The loser loses one unit. With none left, a leader falls or a stronghold is captured.</li>
@@ -2082,7 +2039,7 @@ onBeforeUnmount(() => {
         </ul>
         <h3>The Ring</h3>
         <ul>
-          <li>A move that ends within about 25 miles of Mount Doom lands on the summit.</li>
+          <li>A move that ends within about {{ Math.round((game?.mapWidthMiles || 1200) * 0.025) }} miles of Mount Doom lands on the summit.</li>
           <li>On the Ring-bearer's turn there, choose <b>Destroy the Ring</b>. Each enemy party on Mount Doom fights the Ring-bearer once first. If the Ring-bearer survives, the Ring is destroyed.</li>
         </ul>
         <h3>The Ring's burden</h3>
@@ -2412,8 +2369,9 @@ onBeforeUnmount(() => {
             <span class="seat-details"><strong>{{ seat.name }}</strong><small>{{ seat.army }} · {{ seat.initialUnits }} units</small></span>
             <span class="seat-status"><i :class="{ connected: seat.connected }"></i>{{ seat.connected ? seat.playerName : 'Open seat' }}</span>
             <span v-if="isHost && !seat.connected" class="bot-actions">
-              <button type="button" :disabled="isSubmitting" @click="addBot(seat.id, 'easy')">+ Easy bot</button>
-              <button type="button" :disabled="isSubmitting" @click="addBot(seat.id, 'hard')">+ Hard bot</button>
+              <button type="button" :disabled="isSubmitting" @click="addBot(seat.id, 'easy')">{{ aiBots ? '+ Easy' : '+ Easy bot' }}</button>
+              <button type="button" :disabled="isSubmitting" @click="addBot(seat.id, 'hard')">{{ aiBots ? '+ Hard' : '+ Hard bot' }}</button>
+              <button v-if="aiBots" type="button" :disabled="isSubmitting" @click="addBot(seat.id, 'ai')">+ AI</button>
             </span>
             <button v-else-if="isHost && seat.bot" class="bot-remove" type="button" :disabled="isSubmitting"
               :aria-label="`Remove the bot from ${seat.name}`" title="Remove bot" @click="removeBot(seat.id)">×</button>
@@ -2426,8 +2384,9 @@ onBeforeUnmount(() => {
             <span class="seat-details"><strong>{{ seat.name }}</strong><small>{{ seat.army }} · {{ seat.initialUnits }} units</small></span>
             <span class="seat-status"><i :class="{ connected: seat.connected }"></i>{{ seat.connected ? seat.playerName : 'Open seat' }}</span>
             <span v-if="isHost && !seat.connected" class="bot-actions">
-              <button type="button" :disabled="isSubmitting" @click="addBot(seat.id, 'easy')">+ Easy bot</button>
-              <button type="button" :disabled="isSubmitting" @click="addBot(seat.id, 'hard')">+ Hard bot</button>
+              <button type="button" :disabled="isSubmitting" @click="addBot(seat.id, 'easy')">{{ aiBots ? '+ Easy' : '+ Easy bot' }}</button>
+              <button type="button" :disabled="isSubmitting" @click="addBot(seat.id, 'hard')">{{ aiBots ? '+ Hard' : '+ Hard bot' }}</button>
+              <button v-if="aiBots" type="button" :disabled="isSubmitting" @click="addBot(seat.id, 'ai')">+ AI</button>
             </span>
             <button v-else-if="isHost && seat.bot" class="bot-remove" type="button" :disabled="isSubmitting"
               :aria-label="`Remove the bot from ${seat.name}`" title="Remove bot" @click="removeBot(seat.id)">×</button>
@@ -2438,6 +2397,7 @@ onBeforeUnmount(() => {
         <span>Fill {{ openSeatCount === 1 ? 'the open seat' : `the ${openSeatCount} open seats` }} with bots:</span>
         <button type="button" :disabled="isSubmitting" @click="addBot(null, 'easy')">Easy</button>
         <button type="button" :disabled="isSubmitting" @click="addBot(null, 'hard')">Hard</button>
+        <button v-if="aiBots" type="button" :disabled="isSubmitting" @click="addBot(null, 'ai')">AI</button>
       </div>
       <p class="lobby-footnote">{{ seatCount }} parties · {{ teamUnits }} army units per team</p>
       <button v-if="isHost" class="gold-button start-campaign-button" type="button" :disabled="isSubmitting || !allSeatsTaken" @click="startCampaign">
@@ -2499,12 +2459,35 @@ onBeforeUnmount(() => {
               <span v-for="place in visibleDetailPlaces" :key="`detail:${place.id}`" class="detail-place-label"
                 :class="{ landmark: place.tier >= 2 }"
                 :style="{ left: `${place.x}%`, top: `${place.y}%` }">{{ place.name }}</span>
-              <svg v-if="travelTrails.length" class="travel-trails" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-                <g v-for="trail in travelTrails" :key="`trail:${trail.id}:${trail.start}`" :class="`trail-${trail.team}`" :opacity="trail.opacity">
-                  <line class="trail-ghost" :x1="trail.from.x" :y1="trail.from.y" :x2="trail.to.x" :y2="trail.to.y" />
-                  <line class="trail-path" :x1="trail.from.x" :y1="trail.from.y" :x2="trail.head.x" :y2="trail.head.y" />
+              <svg v-if="mapWays.length" class="map-ways" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <g v-for="way in mapWays" :key="way.name" :class="`way-${way.kind}`">
+                  <polyline class="way-edge" :points="svgPoints(way.points)" />
+                  <polyline class="way-line" :points="svgPoints(way.points)" />
                 </g>
               </svg>
+              <svg v-if="movementMode && moveWays.length" class="move-ways" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <g v-for="way in [...moveWays].sort((a, b) => (a.way === movementPreview?.way) - (b.way === movementPreview?.way))" :key="way.way"
+                  :class="[`way-${way.way}`, { chosen: way.way === movementPreview?.way }]">
+                  <template v-if="way.way !== 'wilds' && !way.complete && way.wholePath && way.way === movementPreview?.way">
+                    <polyline class="way-rest-edge" :points="svgPoints(way.wholePath)" />
+                    <polyline class="way-rest" :points="svgPoints(way.wholePath)" />
+                  </template>
+                  <polyline class="way-edge" :points="svgPoints(wayTrack(way))" />
+                  <polyline class="way-line" :points="svgPoints(wayTrack(way))" />
+                </g>
+              </svg>
+              <span v-if="movementMode && movementPreview && movementPreview.complete === false" class="way-stop"
+                :style="{ left: `${movementPreview.x}%`, top: `${movementPreview.y}%` }"></span>
+              <svg v-if="travelTrails.length" class="travel-trails" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <g v-for="trail in travelTrails" :key="`trail:${trail.id}:${trail.start}`" :class="`trail-${trail.team}`" :opacity="trail.opacity">
+                  <polyline class="trail-ghost" :points="svgPoints(trail.path)" />
+                  <polyline class="trail-path" :points="svgPoints(trail.head.trail)" />
+                </g>
+              </svg>
+              <template v-for="trail in travelTrails" :key="`trail-days:${trail.id}:${trail.start}`">
+                <span v-for="(day, index) in trail.head.days" :key="index" class="trail-day" :class="`trail-${trail.team}`"
+                  :style="{ left: `${day[0]}%`, top: `${day[1]}%`, opacity: trail.opacity }"></span>
+              </template>
               <span v-for="trail in travelTrails" :key="`trail-start:${trail.id}:${trail.start}`" class="trail-origin"
                 :class="`trail-${trail.team}`" :style="{ left: `${trail.from.x}%`, top: `${trail.from.y}%`, opacity: trail.opacity }"></span>
               <span v-for="marker in campaignMapMarkers" :key="marker.key" class="map-icon-marker"
@@ -2603,7 +2586,14 @@ onBeforeUnmount(() => {
             <p v-if="ownParty?.id === 'frodo' && game.ringHolder === 'frodo' && !atMountDoom && milesFromMountDoom !== null" class="dock-hint">
               Mount Doom · about {{ Math.round(milesFromMountDoom) }} miles away
             </p>
-            <div v-if="isMyTurn && !game.winner" class="dock-actions">
+            <div v-if="isMyTurn && !game.winner && movementMode && moveWays.length > 1" class="way-picker" role="group" aria-label="How to travel">
+              <button v-for="way in moveWays" :key="way.way" type="button" :class="`way-${way.way}`"
+                :aria-pressed="way.way === movementPreview?.way" @click="movementPreview = way">
+                <b>{{ way.name }}</b><span>{{ wayNote(way) }}</span>
+              </button>
+            </div>
+            <TroubleCard v-if="ownTrouble" :trouble="ownTrouble" :busy="isSubmitting" @answer="answerTrouble" />
+            <div v-else-if="isMyTurn && !game.winner" class="dock-actions">
               <template v-if="movementMode">
                 <button class="gold-button" type="button"
                   :disabled="!movementPreview || movementPreview.remaining < -0.0001 || isSubmitting" @click="confirmMove">
@@ -2717,7 +2707,14 @@ onBeforeUnmount(() => {
               <button class="action-button danger-button" type="button"
                 :disabled="isSubmitting || !canDestroyRing" @click="destroyRing">🔥　Destroy the Ring</button>
             </section>
-            <div v-if="isMyTurn" class="character-actions">
+            <TroubleCard v-if="ownTrouble" :trouble="ownTrouble" :busy="isSubmitting" @answer="answerTrouble" />
+            <div v-else-if="isMyTurn" class="character-actions">
+              <div v-if="movementMode && moveWays.length > 1" class="way-picker" role="group" aria-label="How to travel">
+                <button v-for="way in moveWays" :key="way.way" type="button" :class="`way-${way.way}`"
+                  :aria-pressed="way.way === movementPreview?.way" @click="movementPreview = way">
+                  <b>{{ way.name }}</b><span>{{ wayNote(way) }}</span>
+                </button>
+              </div>
               <button v-if="!movementMode" class="gold-button" type="button" :disabled="!canMove || isSubmitting" @click="startMove">➜　Move</button>
               <template v-else>
                 <button class="gold-button" type="button"
@@ -2745,11 +2742,12 @@ onBeforeUnmount(() => {
                 <p class="battle-explainer">
                   Each side rolls one die per unit; a leader alone, or a stronghold with no garrison, rolls one.
                   The higher total wins and ties go to the defender. The loser loses one unit; with none left, the leader falls
-                  or the stronghold is captured. One attack per turn.
+                  or the stronghold is captured. One attack per turn. Pick a tactic first.
                 </p>
+                <TacticPicker v-model="tactic" :against-walls="contactTargets.every(target => target.kind === 'city')" :ally-near="allyNear" />
                 <button v-for="target in contactTargets" :key="target.id" class="battle-button" type="button"
                   :disabled="ownParty.attacked || isSubmitting" @click="attack(target.id)">
-                  <strong>⚔ {{ target.kind === 'city' ? 'Attack stronghold' : 'Resolve battle' }}</strong>
+                  <strong>⚔ {{ targetTactic(target) !== 'assault' ? `${tactics[targetTactic(target)]}: ` : '' }}{{ target.kind === 'city' ? 'Attack stronghold' : 'Resolve battle' }}</strong>
                   <span>{{ target.label }} · your {{ attackDice(ownParty) }} vs {{ target.defenseDice ?? '?' }} {{ target.defenseDice === 1 ? 'die' : 'dice' }}</span>
                 </button>
               </section>
@@ -2882,7 +2880,33 @@ onBeforeUnmount(() => {
 .map-icon-marker.selected { z-index: 6; }
 .map-icon-marker.travelling { z-index: 5; }
 .travel-trails { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-.travel-trails line { vector-effect: non-scaling-stroke; stroke-linecap: round; fill: none; }
+.map-ways, .move-ways { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.map-ways polyline, .move-ways polyline { vector-effect: non-scaling-stroke; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+.way-road { --way: #ffd65c; } .way-river { --way: #86eaff; } .way-wilds { --way: #a9d18e; }
+.map-ways { opacity: .38; transition: opacity .25s; }
+.move-mode .map-ways { opacity: .75; }
+.map-ways .way-edge { stroke: #1a0f06; stroke-width: 3.5; }
+.map-ways .way-line { stroke: var(--way); stroke-width: 1.6; }
+.move-ways { z-index: 1; }
+.move-ways g { opacity: .5; }
+.move-ways g.chosen { opacity: 1; }
+.move-ways .way-edge { stroke: #0b0a0d; stroke-width: 6; }
+.move-ways .way-line { stroke: var(--way); stroke-width: 3; }
+.move-ways .chosen .way-edge { stroke-width: 8; }
+.move-ways .chosen .way-line { stroke-width: 4; }
+/* The rest of a road march that stops partway: where it goes on next turn. */
+.move-ways .way-rest-edge { stroke: #0b0a0d; stroke-width: 6; stroke-dasharray: 5 6; opacity: .7; }
+.move-ways .way-rest { stroke: var(--way); stroke-width: 3; stroke-dasharray: 5 6; }
+.way-stop { position: absolute; z-index: 2; width: 14px; height: 14px; border: 3px solid #fff; border-radius: 50%; background: #0b0a0d; transform: translate(-50%,-50%) scale(var(--marker-scale, 1)); pointer-events: none; }
+.way-picker { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; }
+.way-picker button { min-height: 48px; padding: 7px 9px; border: 1px solid #5b4b33; border-left: 4px solid var(--way); border-radius: 6px; background: rgba(12,11,14,.85); color: #efe6d2; font-family: inherit; text-align: left; cursor: pointer; }
+.way-picker button[aria-pressed="true"] { border-color: var(--way); background: rgba(70,56,32,.9); }
+.way-picker b { display: block; font-size: 13px; }
+.way-picker span { display: block; margin-top: 2px; color: #cfc4ab; font-size: 11.5px; line-height: 1.3; }
+.character-actions .way-picker { grid-column: 1 / -1; }
+.trail-day { position: absolute; z-index: 1; width: 6px; height: 6px; border-radius: 50%; background: #f2d578; box-shadow: 0 0 5px #f2d578; transform: translate(-50%,-50%) scale(var(--marker-scale, 1)); pointer-events: none; }
+.trail-day.trail-dark { background: #e0583f; box-shadow: 0 0 5px #e0583f; }
+.travel-trails polyline { vector-effect: non-scaling-stroke; stroke-linecap: round; fill: none; }
 .travel-trails .trail-ghost { stroke: rgba(10,9,12,.55); stroke-width: 2; stroke-dasharray: 2 6; }
 .travel-trails .trail-path { stroke-width: 3; stroke-dasharray: 9 6; filter: drop-shadow(0 0 3px rgba(0,0,0,.9)); }
 .travel-trails .trail-free .trail-path { stroke: #f2d578; }

@@ -74,6 +74,157 @@ class ThronesGameTest {
         house.terrain = "plains";
     }
 
+    // ------------------------------------------------------------------ roads and rivers
+
+    /** Lannister at Casterly Rock, heading for Lannisport and beyond along the coast road. */
+    private House onTheRoad(Room room, String from, String to) {
+        House house = house(room, "lannister");
+        turnOf(room, "lannister");
+        placeAt(house, from);
+        ThronesMap.Place target = map.place(to);
+        assertNotNull(game.journey(room, house, target.x(), target.y(), TravelNetwork.Kind.ROAD), "a road to " + to);
+        return house;
+    }
+
+    private String[] longRoad() {
+        return new String[] {"King's Landing", "Winterfell"};
+    }
+
+    @Test
+    void aRoadMarchIsOfferedAndLeavesTheArmyInPlainSight() {
+        Room room = room();
+        House lannister = onTheRoad(room, longRoad()[0], "Riverrun");
+        ThronesMap.Place target = map.place("Riverrun");
+        TravelNetwork.Journey road = game.journey(room, lannister, target.x(), target.y(), TravelNetwork.Kind.ROAD);
+        dice(4);
+        lannister.hidden = true;
+
+        game.move(room, lannister, target.x(), target.y(), "road");
+
+        assertEquals(road.end()[0], lannister.x, 0.001);
+        assertFalse(lannister.hidden);
+        assertTrue(lannister.onWay);
+        assertEquals(12 - road.movementPoints(), lannister.movementRemaining, 0.01);
+        assertNotNull(lannister.march);
+        game.startRound(room);
+        assertFalse(lannister.hidden, "seen until its own next turn");
+    }
+
+    @Test
+    void theDeadAndDragonRidersAreNeverOfferedARoad() {
+        Room room = room();
+        House dead = house(room, "dead");
+        placeAt(dead, "Riverrun");
+        House targaryen = house(room, "targaryen");
+        placeAt(targaryen, "Riverrun");
+        targaryen.dragons = new java.util.ArrayList<>(List.of("Drogon"));
+        ThronesMap.Place target = map.place("King's Landing");
+
+        assertNull(game.journey(room, dead, target.x(), target.y(), TravelNetwork.Kind.ROAD));
+        assertNull(game.journey(room, targaryen, target.x(), target.y(), TravelNetwork.Kind.ROAD));
+    }
+
+    @Test
+    void snowTakesTheSpeedOffRoadsForEveryoneButTheStarks() {
+        Room room = room();
+        House lannister = onTheRoad(room, "Winterfell", "Moat Cailin");
+        ThronesMap.Place target = map.place("Moat Cailin");
+        double clear = game.journey(room, lannister, target.x(), target.y(), TravelNetwork.Kind.ROAD).movementPoints();
+        House stark = house(room, "stark");
+        placeAt(stark, "Winterfell");
+        stark.movementRemaining = 12;
+        double starkClear = game.journey(room, stark, target.x(), target.y(), TravelNetwork.Kind.ROAD).movementPoints();
+
+        room.snowLine = 56;
+        TravelNetwork.Journey snowy = game.journey(room, lannister, target.x(), target.y(), TravelNetwork.Kind.ROAD);
+        assertTrue(snowy == null || snowy.movementPoints() > clear + 1, "snow slows the Lannisters");
+        assertEquals(starkClear, game.journey(room, stark, target.x(), target.y(), TravelNetwork.Kind.ROAD).movementPoints(), 0.01);
+    }
+
+    @Test
+    void noRoadCrossesTheWall() {
+        Room room = room();
+        House stark = house(room, "stark");
+        turnOf(room, "stark");
+        placeAt(stark, "Castle Black");
+        stark.x += 0;
+        stark.y += 4;
+        stark.wallFrom = 0;
+        stark.movementRemaining = 40;
+        ThronesMap.Place north = map.place("Craster's Keep");
+        for (TravelNetwork.Kind kind : TravelNetwork.Kind.values()) {
+            TravelNetwork.Journey journey = game.journey(room, stark, north.x(), north.y(), kind);
+            if (journey != null) assertTrue(map.wallSide(journey.end()[0], journey.end()[1]) >= 0, kind + " crossed the Wall");
+        }
+    }
+
+    @Test
+    void troubleHoldsTheTurnUntilAnswered() {
+        Room room = room();
+        House lannister = onTheRoad(room, longRoad()[0], "Riverrun");
+        ThronesMap.Place target = map.place("Riverrun");
+        TravelNetwork.Journey road = game.journey(room, lannister, target.x(), target.y(), TravelNetwork.Kind.ROAD);
+        dice(1);
+        game.move(room, lannister, target.x(), target.y(), "road");
+
+        assertNotNull(lannister.trouble);
+        assertTrue(Math.hypot(lannister.x - road.end()[0], lannister.y - road.end()[1]) > 1, "stopped partway");
+        assertThrows(RuleException.class, () -> game.endTurn(room, lannister));
+
+        game.settleTrouble(room, lannister, true);
+
+        assertNull(lannister.trouble);
+        assertEquals(road.end()[0], lannister.x, 0.001);
+        assertEquals(12 - road.movementPoints(), lannister.movementRemaining, 0.01);
+        String cost = RoadTroubles.of(TravelNetwork.Kind.ROAD, lannister.leader).cost();
+        if (RoadTroubles.DIE.equals(cost)) assertTrue(lannister.shaken);
+        if (RoadTroubles.SLOW.equals(cost)) {
+            assertEquals(3, lannister.weary);
+            turnOf(room, "lannister");
+            assertEquals(9, lannister.movementRemaining, 0.001);
+        }
+    }
+
+    @Test
+    void leavingTheRoadAfterTroubleCostsNothing() {
+        Room room = room();
+        House lannister = onTheRoad(room, longRoad()[0], "Riverrun");
+        ThronesMap.Place target = map.place("Riverrun");
+        int units = lannister.units;
+        dice(1);
+        game.move(room, lannister, target.x(), target.y(), "road");
+        double x = lannister.x;
+
+        game.settleTrouble(room, lannister, false);
+
+        assertEquals(x, lannister.x, 0.001);
+        assertEquals(units, lannister.units);
+        assertFalse(lannister.shaken);
+        assertEquals(0, lannister.weary);
+    }
+
+    @Test
+    void aBotTakesTheRoadAndAnswersItsOwnTrouble() {
+        Room room = room("stark", "lannister", "targaryen");
+        // The Roseroad bends round the Blackwater hills, where the wilds are slow.
+        House lannister = onTheRoad(room, "King's Landing", "Highgarden");
+        lannister.bot = "hard";
+        ThronesMap.Place goal = map.place("Highgarden");
+        dice(1);
+        ThronesBot.marchTowards(game, map, room, lannister, new Random(3), goal.x(), goal.y());
+        assertNull(lannister.trouble, "the bot answered its trouble");
+        assertNotNull(lannister.march, "the bot took a road");
+    }
+
+    @Test
+    void aShakenArmyRollsOneDieFewer() {
+        Room room = room();
+        House stark = house(room, "stark");
+        int before = game.dice(room, stark);
+        stark.shaken = true;
+        assertEquals(Math.max(1, before - 1), game.dice(room, stark));
+    }
+
     private void turnOf(Room room, String id) {
         room.turnIndex = game.turnOrder(room).indexOf(house(room, id));
         game.beginTurn(room);
@@ -635,5 +786,58 @@ class ThronesGameTest {
         House frost = house(room, "deadfrost");
         ThronesBot.playTurn(game, map, room, frost, new Random(3));
         assertNotEquals(frost, game.current(room));
+    }
+
+    // ------------------------------------------------------------------ the square map
+
+    @Test
+    void everyPlaceOnTheSquareMapStandsOnLandAndTheWallCastlesOnTheWall() {
+        for (ThronesMap.Place place : map.places()) assertTrue(map.isLand(place.x(), place.y()), place.name());
+        for (String name : List.of("The Shadow Tower", "Castle Black", "Eastwatch-by-the-Sea")) {
+            assertEquals(0, map.wallSide(map.place(name).x(), map.place(name).y()), name);
+        }
+        for (String name : List.of("Craster's Keep", "Hardhome", ThronesRules.DEAD_HOME)) {
+            assertEquals(-1, map.wallSide(map.place(name).x(), map.place(name).y()), name);
+        }
+    }
+
+    @Test
+    void milesAreTheSameNorthAndEast() {
+        MovementPathCalculator.Result south = MovementPathCalculator.calculate(40, 30, 40, 50, 2000, Double.NaN,
+            Double.NaN, List.of(), java.util.Map.of(), ThronesMap.HEIGHT_RATIO);
+        MovementPathCalculator.Result east = MovementPathCalculator.calculate(40, 30, 60, 30, 2000, Double.NaN,
+            Double.NaN, List.of(), java.util.Map.of(), ThronesMap.HEIGHT_RATIO);
+        assertEquals(400, south.miles(), 1e-6);
+        assertEquals(400, east.miles(), 1e-6);
+    }
+
+    @Test
+    void aGameSavedOnTheFirstMapMovesToTheCastlesNewPlaces() {
+        Room room = room("stark", "lannister");
+        Castle winterfell = castle(room, "Winterfell");
+        winterfell.x = 19.17;   // where the first map had it
+        winterfell.y = 24.5;
+        House stark = house(room, "stark");
+        stark.x = 19.4;         // camped just outside
+        stark.y = 25;
+        Castle gone = new Castle();
+        gone.name = "Qarth";
+        gone.x = 88;
+        gone.y = 80;
+        room.castles.add(gone);
+        room.mapVersion = 0;
+        room.mapWidthMiles = 2500;
+
+        game.moveToCurrentMap(room);
+
+        ThronesMap.Place place = map.place("Winterfell");
+        assertEquals(place.x(), winterfell.x, 1e-9);
+        assertEquals(place.x(), stark.x, 1e-9);
+        assertEquals(place.y(), stark.y, 1e-9);
+        assertTrue(room.castles.stream().noneMatch(castle -> castle.name.equals("Qarth")));
+        assertEquals(ThronesRules.DEFAULT_MAP_MILES, room.mapWidthMiles, 1e-9);
+        int events = room.events.size();
+        game.moveToCurrentMap(room);
+        assertEquals(events, room.events.size());
     }
 }

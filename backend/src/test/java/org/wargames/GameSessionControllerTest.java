@@ -542,6 +542,247 @@ class GameSessionControllerTest {
         return room.parties.stream().filter(party -> party.id.equals(id)).findFirst().orElseThrow();
     }
 
+    // ------------------------------------------------------------------ roads and rivers
+
+    private static TravelNetwork.Journey road(Room room, Party party, double x, double y) {
+        return GameSessionController.journey(room, party, new double[] {x, y}, TravelNetwork.Kind.ROAD, List.of());
+    }
+
+    private static GameSessionController.PartyView seenBy(Room room, String seat, String id) {
+        return GameSessionController.view(room, seat).parties().stream()
+            .filter(party -> party.id().equals(id)).findFirst().orElseThrow();
+    }
+
+    private static Room roadRoom() {
+        Room room = room();
+        room.status = "campaign";
+        room.round = 1;
+        room.mapWidthMiles = 1200;
+        room.turnOrderIds = new ArrayList<>(List.of("frodo", "sauron"));
+        room.turnIndex = 0;
+        return room;
+    }
+
+    @Test
+    void aRoadMarchShowsThePartyUntilItsNextTurnEvenInTheMountains() {
+        Room room = roadRoom();
+        Party frodo = party(room, "frodo");
+        moveTo(frodo, 24, 35);
+        frodo.movementRemaining = 14;
+
+        GameSessionController.travelled(room, frodo, road(room, frodo, 34, 40), "mountain");
+
+        assertEquals(34, frodo.x, 0.001);
+        assertTrue(frodo.moved);
+        assertFalse(frodo.hidden);
+        assertEquals("road", seenBy(room, "sauron", "frodo").march().way());
+        GameSessionController.advanceTurn(room);      // Sauron acts
+        assertFalse(frodo.hidden);
+        room.turnOrderIds = new ArrayList<>(List.of("sauron", "frodo"));
+        room.turnIndex = 1;
+        GameSessionController.advanceTurn(room);      // next round, Sauron first: still in plain sight
+        assertFalse(frodo.hidden);
+        GameSessionController.advanceTurn(room);      // Frodo's own turn: the mountains hide him again
+        assertTrue(frodo.hidden);
+        assertNull(seenBy(room, "sauron", "frodo").march());
+    }
+
+    @Test
+    void theRingHidesARoadMarchAndItsPathNeverLeaks() {
+        Room room = roadRoom();
+        Party frodo = party(room, "frodo");
+        moveTo(frodo, 24, 35);
+        frodo.movementRemaining = 14;
+        frodo.ringWorn = true;
+        int events = room.events.size();
+
+        GameSessionController.travelled(room, frodo, road(room, frodo, 34, 40), "plains");
+
+        assertTrue(frodo.hidden);
+        assertEquals(events, room.events.size());
+        assertNull(seenBy(room, "sauron", "frodo").march());
+        assertNotNull(seenBy(room, "frodo", "frodo").march());
+        frodo.hidden = false;                         // found later: the road he took stays his secret
+        assertNull(seenBy(room, "sauron", "frodo").march());
+    }
+
+    @Test
+    void opponentsDoNotLearnWhereAHiddenPartySetOutFrom() {
+        Room room = roadRoom();
+        Party frodo = party(room, "frodo");
+        moveTo(frodo, 23, 37);
+        frodo.hidden = true;
+        frodo.movementRemaining = 14;
+
+        GameSessionController.travelled(room, frodo, road(room, frodo, 34, 40), "plains");
+
+        double[] own = seenBy(room, "frodo", "frodo").march().path().get(0);
+        double[] seen = seenBy(room, "sauron", "frodo").march().path().get(0);
+        assertEquals(23, own[0], 0.001);
+        assertEquals(37, own[1], 0.001);
+        assertTrue(Math.hypot(seen[0] - 23, seen[1] - 37) > 0.5);
+    }
+
+    @Test
+    void aRoadTooLongForOneTurnGoesAsFarAsItCan() {
+        Room room = roadRoom();
+        Party frodo = party(room, "frodo");
+        moveTo(frodo, 16, 31.3);
+        frodo.movementRemaining = 5;
+
+        TravelNetwork.Journey journey = road(room, frodo, 34, 40);
+
+        assertFalse(journey.complete());
+        assertEquals(5, journey.movementPoints(), 0.01);
+    }
+
+    @Test
+    void noRoadOrRiverComesWithinReachOfMountDoom() {
+        Room room = roadRoom();
+        for (TravelNetwork.Way way : TravelNetwork.load("middle-earth").ways()) {
+            for (double[] point : way.points()) {
+                assertTrue(GameSessionController.mapDistance(point[0], point[1], 81.6, 68.4)
+                    > GameSessionController.MOUNT_DOOM_REACH, way.name());
+            }
+        }
+        Party frodo = party(room, "frodo");
+        moveTo(frodo, 85.8, 65);
+        assertNull(road(room, frodo, room.mountDoomX, room.mountDoomY));
+    }
+
+    @Test
+    void aSavedRoadMarchLoadsAgain() throws Exception {
+        Room room = roadRoom();
+        Party frodo = party(room, "frodo");
+        moveTo(frodo, 24, 35);
+        GameSessionController.travelled(room, frodo, road(room, frodo, 34, 40), "plains");
+        com.fasterxml.jackson.databind.ObjectMapper json = new com.fasterxml.jackson.databind.ObjectMapper()
+            .configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+
+        Room loaded = json.readValue(json.writeValueAsString(room), Room.class);
+
+        assertEquals(frodo.march.path.size(), party(loaded, "frodo").march.path.size());
+        assertTrue(party(loaded, "frodo").onWay);
+    }
+
+    // ------------------------------------------------------------------ trouble on the road
+
+    private static Party marching(Room room, int roll) {
+        Party frodo = party(room, "frodo");
+        moveTo(frodo, 24, 35);
+        frodo.movementRemaining = 14;
+        GameSessionController.takeWay(room, frodo, road(room, frodo, 34, 40), (x, y) -> "plains", dice(roll));
+        return frodo;
+    }
+
+    @Test
+    void aQuietRoadGoesAllTheWay() {
+        Party frodo = marching(roadRoom(), 2);
+
+        assertNull(frodo.trouble);
+        assertEquals(34, frodo.x, 0.001);
+    }
+
+    @Test
+    void troubleStopsTheMarchPartwayAndHoldsTheTurn() {
+        Room room = roadRoom();
+        Party frodo = marching(room, 1);
+
+        assertEquals("Black Riders", frodo.trouble.title);
+        assertTrue(frodo.x > 25 && frodo.x < 33, "stopped at " + frodo.x);
+        assertEquals(0, room.turnIndex);
+        assertEquals("Black Riders", seenBy(room, "frodo", "frodo").trouble().title());
+        assertNull(seenBy(room, "sauron", "frodo").trouble());
+    }
+
+    @Test
+    void pressingOnPaysThePriceAndFinishesTheMarch() {
+        Room room = roadRoom();
+        Party frodo = marching(room, 1);
+        double whole = road(room, at(24, 35), 34, 40).movementPoints();
+
+        GameSessionController.settleTrouble(room, frodo, true, (x, y) -> "plains");
+
+        assertEquals(34, frodo.x, 0.001);
+        assertEquals(40, frodo.y, 0.001);
+        assertEquals(1, room.corruption);
+        assertNull(frodo.trouble);
+        assertEquals(14 - whole, frodo.movementRemaining, 0.01);
+    }
+
+    @Test
+    void leavingTheRoadCostsNothing() {
+        Room room = roadRoom();
+        Party frodo = marching(room, 1);
+        double x = frodo.x;
+
+        GameSessionController.settleTrouble(room, frodo, false, (px, py) -> "plains");
+
+        assertEquals(x, frodo.x, 0.001);
+        assertEquals(0, room.corruption);
+        assertNull(frodo.trouble);
+        assertThrows(ResponseStatusException.class,
+            () -> GameSessionController.settleTrouble(room, frodo, true, (px, py) -> "plains"));
+    }
+
+    @Test
+    void troubleNeverTakesTheLastUnitAndWearyArmiesStartSlower() {
+        Room room = roadRoom();
+        Party sauron = party(room, "sauron");
+        for (int units : new int[] {3, 1}) {
+            moveTo(sauron, 24, 35);
+            sauron.units = units;
+            sauron.movementRemaining = 12;
+            GameSessionController.takeWay(room, sauron, road(room, sauron, 34, 40), (x, y) -> "plains", dice(1));
+            GameSessionController.settleTrouble(room, sauron, true, (x, y) -> "plains");
+            assertEquals(units == 3 ? 2 : 1, sauron.units);
+            assertEquals(units == 3 ? 0 : 3, sauron.weary);
+        }
+        room.turnIndex = 1;
+        GameSessionController.advanceTurn(room);
+        assertEquals(sauron.movementMax - 3, sauron.movementRemaining, 0.001);
+        assertEquals(0, sauron.weary);
+    }
+
+    @Test
+    void aShakenArmyRollsOneDieFewerOnceAndNeverNone() {
+        Room room = room();
+        Party sauron = party(room, "sauron");
+        Party frodo = party(room, "frodo");
+        sauron.shaken = true;
+        frodo.shaken = true;
+        frodo.units = 1;
+
+        GameSessionController.Matchup first = GameSessionController.matchup(room, sauron, frodo, null);
+        assertEquals(Battle.dice(sauron) - 1, first.attackDice());
+        assertEquals(1, first.defenseDice());
+        GameSessionController.fight(room, sauron, frodo, dice(6, 6, 1, 1, 1, 1));
+        assertFalse(sauron.shaken);
+        assertFalse(frodo.shaken);
+    }
+
+    @Test
+    void everyLeaderHasATroubleOfTheirOwnOnRoadsAndRivers() {
+        List<String> leaders = new ArrayList<>(List.of("Frodo", "Sam", "Merry", "Pippin", "Théoden", "Éowyn", "Éomer",
+            "Aragorn", "Gandalf", "Gimli", "Galadriel", "Legolas", "Arwen", "Khamûl", "Saruman", "Sauron", "Witch-king"));
+        ThronesRules.HOUSES.stream().filter(house -> !ThronesRules.isDead(house.id())).forEach(house -> leaders.addAll(house.heirs()));
+        assertEquals(leaders.size(), RoadTroubles.ROAD.size());
+        assertEquals(leaders.size(), RoadTroubles.RIVER.size());
+        for (String leader : leaders) {
+            assertTrue(RoadTroubles.ROAD.containsKey(leader), leader);
+            assertTrue(RoadTroubles.RIVER.containsKey(leader), leader);
+        }
+        // The names the game really uses, so nobody falls back to the plain delay.
+        for (Party party : room().parties) assertTrue(RoadTroubles.ROAD.containsKey(party.name), party.name);
+    }
+
+    private static Party at(double x, double y) {
+        Party party = new Party();
+        moveTo(party, x, y);
+        party.movementRemaining = 14;
+        return party;
+    }
+
     private static void moveTo(Party party, double x, double y) {
         party.x = x;
         party.y = y;

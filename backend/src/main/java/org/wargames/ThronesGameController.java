@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.BiConsumer;
@@ -63,7 +64,7 @@ public class ThronesGameController {
     @Transactional
     public ThronesView create(@RequestBody CreateRequest request, HttpServletRequest http, HttpServletResponse response) {
         String name = cleanName(request.playerName());
-        double miles = request.mapWidthMiles() == null ? 2500 : request.mapWidthMiles();
+        double miles = request.mapWidthMiles() == null ? ThronesRules.DEFAULT_MAP_MILES : request.mapWidthMiles();
         if (miles < 1000 || miles > 6000) throw badRequest("Map width must be between 1,000 and 6,000 miles.");
         String secret = SeatSessions.newSecret();
         // There is no round limit any more, and the server always plays the Dead.
@@ -226,27 +227,68 @@ public class ThronesGameController {
         ThronesGame.MovePlan plan;
         try {
             game.requireTurn(room, house);
-            plan = game.plan(room, house, request.x(), request.y());
         } catch (RuleException refused) {
             return new PreviewView(request.x(), request.y(), 0, 0, house.movementRemaining, 0, null, "", List.of(),
-                refused.getMessage());
+                refused.getMessage(), List.of());
         }
+        try {
+            plan = game.plan(room, house, request.x(), request.y());
+        } catch (RuleException refused) {
+                // Water or the Wall may stop the wilds, while a road or river still gets there.
+            List<WayView> ways = ways(room, house, request.x(), request.y());
+            if (ways.isEmpty()) {
+                return new PreviewView(request.x(), request.y(), 0, 0, house.movementRemaining, 0, null, "", List.of(),
+                    refused.getMessage(), List.of());
+            }
+            WayView first = ways.get(0);
+            return new PreviewView(first.x(), first.y(), first.miles(), first.movementPoints(), first.remaining(), 0,
+                null, "land", first.segments(), null, ways);
+        }
+        List<SegmentView> segments = segments(plan.segments());
+        List<WayView> ways = new ArrayList<>();
+        ways.add(new WayView(Travel.WILDS, "Wilds", plan.x(), plan.y(), plan.miles(), plan.movementPoints(),
+            house.movementRemaining - plan.movementPoints(), true, segments,
+            List.of(new double[] {house.x, house.y}, new double[] {plan.x(), plan.y()}),
+            List.of(new double[] {house.x, house.y}, new double[] {plan.x(), plan.y()})));
+        if ("land".equals(plan.mode())) ways.addAll(ways(room, house, request.x(), request.y()));
         return new PreviewView(plan.x(), plan.y(), plan.miles(), plan.movementPoints(),
             house.movementRemaining - plan.movementPoints(), plan.riverCrossings(), plan.destinationTerrain(),
-            plan.mode(), plan.segments().stream().map(segment -> new SegmentView(segment.terrain(), segment.miles(),
-                segment.movementPoints())).toList(), null);
+            plan.mode(), segments, null, ways);
+    }
+
+    /** The roads and rivers this house could take towards a spot. */
+    private List<WayView> ways(Room room, House house, double x, double y) {
+        List<WayView> ways = new ArrayList<>();
+        for (TravelNetwork.Kind kind : TravelNetwork.Kind.values()) {
+            TravelNetwork.Journey journey = game.journey(room, house, x, y, kind);
+            if (journey != null) ways.add(new WayView(kind.key(), journey.name(), journey.end()[0], journey.end()[1],
+                journey.miles(), journey.movementPoints(), house.movementRemaining - journey.movementPoints(),
+                journey.complete(), segments(journey.segments()), journey.path(), journey.wholePath()));
+        }
+        return ways;
+    }
+
+    private static List<SegmentView> segments(List<MovementPathCalculator.Segment> segments) {
+        return segments.stream().map(segment -> new SegmentView(segment.terrain(), segment.miles(),
+            segment.movementPoints())).toList();
     }
 
     @PostMapping("/{code}/move")
     @Transactional
     public ThronesView move(@PathVariable String code, @RequestBody MoveRequest request, HttpServletRequest http) {
-        return act(code, http, (room, house) -> game.move(room, house, request.x(), request.y()));
+        return act(code, http, (room, house) -> game.move(room, house, request.x(), request.y(), request.way()));
+    }
+
+    @PostMapping("/{code}/trouble")
+    @Transactional
+    public ThronesView trouble(@PathVariable String code, @RequestBody TroubleRequest request, HttpServletRequest http) {
+        return act(code, http, (room, house) -> game.settleTrouble(room, house, request.pressOn()), false);
     }
 
     @PostMapping("/{code}/attack")
     @Transactional
     public ThronesView attack(@PathVariable String code, @RequestBody TargetRequest request, HttpServletRequest http) {
-        return act(code, http, (room, house) -> game.attack(room, house, request.targetId()));
+        return act(code, http, (room, house) -> game.attack(room, house, request.targetId(), tactic(request.tactic())));
     }
 
     @PostMapping("/{code}/end-turn")
@@ -345,7 +387,9 @@ public class ThronesGameController {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "That code is for a game of War of the Ring.");
         }
         try {
-            return objectMapper.readValue(session.getState(), Room.class);
+            Room room = objectMapper.readValue(session.getState(), Room.class);
+            game.moveToCurrentMap(room);
+            return room;
         } catch (JsonProcessingException error) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Could not read the saved game.", error);
         }
@@ -378,10 +422,13 @@ public class ThronesGameController {
                 house.movementMax, house.powerUsed, house.oathbreakerUntil, house.lockedUntil, house.dragons,
                 started ? game.income(room, house) : 0, castlesHeld(room, house.id),
                 ThronesRules.house(house.id).power(), house.recruitedThisTurn, house.screamers, house.bot,
-                ThronesRules.isDead(house.id), house.forged, started && house.alive && game.sworn(room, house));
+                ThronesRules.isDead(house.id), house.forged, started && house.alive && game.sworn(room, house),
+                show ? Travel.March.view(house.march, own == null || !game.friendly(room, own.id, house.id)) : null,
+                house == own ? Travel.Trouble.view(house.trouble) : null, show && house.shaken, show ? house.weary : 0);
         }).toList();
         List<CastleView> castles = room.castles.stream().map(castle -> new CastleView(castle.id, castle.name, castle.kind,
-            castle.region, castle.x, castle.y, castle.owner, castle.units, castle.initialUnits, castle.great, castle.port))
+            castle.region, castle.x, castle.y, castle.owner, castle.units, castle.initialUnits, castle.great, castle.port,
+            castle.owner.equals(castle.heldBy) ? castle.heldTurns : 0, ThronesRules.musterCap(castle.name, castle.kind)))
             .toList();
         ThronesRules.Fate fate = room.fate == null ? null : ThronesRules.fate(room.fate);
         List<String> events = room.events.size() > 120 ? room.events.subList(room.events.size() - 120, room.events.size())
@@ -489,22 +536,35 @@ public class ThronesGameController {
     record CreateRequest(String playerName, Double mapWidthMiles, Integer roundLimit, Boolean computerDead,
                          String chatMode) {}
     record JoinRequest(String playerName, String houseId, String heir) {}
-    record MoveRequest(double x, double y) {}
-    record TargetRequest(String targetId) {}
+    record MoveRequest(double x, double y, String way) {}
+    record TroubleRequest(boolean pressOn) {}
+    record WayView(String way, String name, double x, double y, double miles, double movementPoints, double remaining,
+                   boolean complete, List<SegmentView> segments, List<double[]> path, List<double[]> wholePath) {}
+    record TargetRequest(String targetId, String tactic) {}
+
+    private static Battle.Tactic tactic(String key) {
+        try {
+            return Battle.Tactic.of(key);
+        } catch (IllegalArgumentException unknown) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, unknown.getMessage());
+        }
+    }
     record CountRequest(Integer count) {}
     record CoalitionRequest(String houseId, Boolean royal, Boolean accept) {}
     record BotRequest(String houseId, String difficulty, String heir) {}
     record SegmentView(String terrain, double miles, double movementPoints) {}
     record PreviewView(double x, double y, double miles, double movementPoints, double remaining, int riverCrossings,
-                       String destinationTerrain, String mode, List<SegmentView> segments, String error) {}
+                       String destinationTerrain, String mode, List<SegmentView> segments, String error,
+                       List<WayView> ways) {}
     record HouseView(String id, String name, String seat, String leader, List<String> heirs, int heirIndex,
                      Integer units, Double x, Double y, int gold, String playerName, boolean claimed, boolean ai,
                      boolean alive, boolean hidden, String terrain, Boolean moved, Boolean attacked, int attacksLeft,
                      double movementRemaining, double movementMax, boolean powerUsed, int oathbreakerUntil, int lockedUntil,
                      List<String> dragons, int income, long castles, String power, int recruitedThisTurn,
-                     boolean screamers, String bot, boolean dead, boolean forged, boolean sworn) {}
+                     boolean screamers, String bot, boolean dead, boolean forged, boolean sworn,
+                     Travel.MarchView march, Travel.TroubleView trouble, boolean shaken, int weary) {}
     record CastleView(String id, String name, String kind, String region, double x, double y, String owner, int units,
-                      int initialUnits, boolean great, boolean port) {}
+                      int initialUnits, boolean great, boolean port, int heldTurns, int musterCap) {}
     record CoalitionView(String id, List<String> members, int sinceRound) {}
     record InviteView(String from, String to, boolean royal) {}
     record FateView(String id, String title, String text, int round, int count) {}

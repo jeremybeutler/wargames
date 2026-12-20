@@ -172,11 +172,23 @@ final class Chronicle {
                 return abilityLine(fact);
             case "ward":
                 return fact.a + " stood firm, and " + fact.b + " could not pass.";
+            case "trouble":
+                return pick(random,
+                    "On the " + fact.detail + " trouble found " + fact.a + ": " + lowerFirst(fact.b) + ".",
+                    fact.a + " had a hard day on the " + fact.detail + ", and those who were there still speak of it as \"" + fact.b + "\".");
             case "fell":
                 return null; // told by the battle that caused it
             default:
                 return null;
         }
+    }
+
+    /** "A false scent" reads as "a false scent" mid-sentence; names keep their capital. */
+    private static String lowerFirst(String title) {
+        for (String word : new String[] {"A ", "An ", "The "}) {
+            if (title.startsWith(word)) return Character.toLowerCase(title.charAt(0)) + title.substring(1);
+        }
+        return title;
     }
 
     private static String abilityLine(Fact fact) {
@@ -217,6 +229,7 @@ final class Chronicle {
             case "ring-rest" -> fact.a + " rested and the Ring's burden eased.";
             case "eye" -> "Sauron's Eye grew stronger (burden " + fact.detail + "/12) and sensed " + fact.a + ".";
             case "ability" -> fact.a + " used the ability \"" + fact.b + "\".";
+            case "trouble" -> fact.a + " met trouble on the " + fact.detail + " (" + fact.b + ").";
             case "ward" -> fact.a + " lost a battle against " + fact.b + " but suffered no loss (You shall not pass).";
             case "ring-destroyed" -> "The Ring was destroyed in Mount Doom.";
             case "ring-seized" -> "The Ring-bearer fell and Sauron's Forces seized the Ring.";

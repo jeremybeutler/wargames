@@ -17,6 +17,8 @@ final class ThronesState {
         public String hostName;
         public String createdAt;
         public double mapWidthMiles;
+        /** Which Westeros map the positions are on; 0 is the first, 2:1 one. */
+        public int mapVersion;
         public int roundLimit;
         /** When nobody claims the Dead, the server plays them. */
         public boolean computerDead;
@@ -94,6 +96,16 @@ final class ThronesState {
         public List<String> dragons = new ArrayList<>();
         /** The side of the Wall the party came from when it stepped onto it: -1 north, 1 south. */
         public int wallFrom;
+        /** The last road or river march, shown on the map. */
+        public Travel.March march;
+        /** On a road or river since its last turn: seen by everyone until its next turn. */
+        public boolean onWay;
+        /** Trouble on the road waiting for the player's answer. */
+        public Travel.Trouble trouble;
+        /** One fewer die in the next battle. */
+        public boolean shaken;
+        /** Movement points missing from the next turn. */
+        public int weary;
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -110,6 +122,9 @@ final class ThronesState {
         public int initialUnits;
         public boolean great;
         public boolean port;
+        /** Who has held it, and for how many of their turns in a row: holdings grow the longer they're held. */
+        public String heldBy;
+        public int heldTurns;
     }
 
     /** Houses sworn together: they can't attack each other, see each other's armies and win together. */
@@ -163,6 +178,8 @@ final class ThronesState {
         public boolean attackerWon;
         /** For sieges: whether the castle fell; null for battles between armies. */
         public Boolean captured;
+        /** The attacker's tactic, when it wasn't a plain assault. */
+        public String tactic;
         public String note;
     }
 }

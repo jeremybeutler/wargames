@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -85,6 +86,7 @@ public class GameSessionController {
     private final BotScheduler bots;
     private final TransactionTemplate transactions;
     private final ChronicleAi chronicleAi;
+    private final WarAi warAi;
 
     /** The Ring's burden: the track tops out here, and the Eye wakes at these marks. */
     static final int BURDEN_MAX = 12;
@@ -94,7 +96,8 @@ public class GameSessionController {
     public GameSessionController(GameSessionRepository games, CampaignRepository campaigns,
                                  PlaceRepository places, TerrainRegionRepository terrainRegions,
                                  ObjectMapper objectMapper, ChatService chat, BotScheduler bots,
-                                 PlatformTransactionManager transactionManager, ChronicleAi chronicleAi) {
+                                 PlatformTransactionManager transactionManager, ChronicleAi chronicleAi,
+                                 WarAi warAi) {
         this.games = games;
         this.campaigns = campaigns;
         this.places = places;
@@ -104,6 +107,7 @@ public class GameSessionController {
         this.bots = bots;
         this.transactions = new TransactionTemplate(transactionManager);
         this.chronicleAi = chronicleAi;
+        this.warAi = warAi;
     }
 
     @PostMapping
@@ -111,7 +115,7 @@ public class GameSessionController {
     public GameView createGame(@RequestBody CreateGameRequest request, HttpServletRequest http,
                                HttpServletResponse response) {
         String playerName = cleanName(request.playerName());
-        double mapWidthMiles = request.mapWidthMiles() == null ? 1000 : request.mapWidthMiles();
+        double mapWidthMiles = request.mapWidthMiles() == null ? 1200 : request.mapWidthMiles();
         int players = request.players() == null ? 6 : request.players();
         if (players != 6 && players != 8) throw badRequest("Choose 6 or 8 players.");
         if (mapWidthMiles < 300 || mapWidthMiles > 3000) {
@@ -221,7 +225,7 @@ public class GameSessionController {
 
     /**
      * Host only, in the lobby: a bot takes a seat ({@code characterId}), or every open seat when
-     * none is named. {@code difficulty} is "easy" or "hard".
+     * none is named. {@code difficulty} is "easy", "hard" or "ai".
      */
     @PostMapping("/{code}/bots")
     @Transactional
@@ -233,6 +237,7 @@ public class GameSessionController {
         }
         if (!"lobby".equals(room.status)) throw conflict("Bots can only join before the campaign starts.");
         String level = botLevel(request.difficulty());
+        if (WarBot.AI.equals(level) && !warAi.enabled()) throw conflict("AI bots need a GEMINI_API_KEY on the server.");
         List<Party> targets = request.characterId() == null || request.characterId().isBlank()
             ? room.parties.stream().filter(party -> !seatTaken(party)).toList()
             : List.of(party(room, request.characterId()));
@@ -241,8 +246,8 @@ public class GameSessionController {
             if (seatTaken(party)) throw conflict(party.name + "'s seat is already taken.");
             if (targets.size() == 1) chooseRepresentative(party, request.representative());
             party.bot = level;
-            party.playerName = WarBot.HARD.equals(level) ? "Bot (hard)" : "Bot (easy)";
-            room.events.add((WarBot.EASY.equals(level) ? "An easy" : "A hard") + " bot joined as " + party.name + ".");
+            party.playerName = WarBot.AI.equals(level) ? "Bot (AI)" : WarBot.HARD.equals(level) ? "Bot (hard)" : "Bot (easy)";
+            room.events.add((WarBot.EASY.equals(level) ? "An easy" : WarBot.AI.equals(level) ? "An AI" : "A hard") + " bot joined as " + party.name + ".");
         }
         save(room);
         return view(room, seat);
@@ -274,7 +279,8 @@ public class GameSessionController {
     private static String botLevel(String difficulty) {
         if (difficulty == null || WarBot.EASY.equalsIgnoreCase(difficulty)) return WarBot.EASY;
         if (WarBot.HARD.equalsIgnoreCase(difficulty)) return WarBot.HARD;
-        throw badRequest("Bot difficulty must be easy or hard.");
+        if (WarBot.AI.equalsIgnoreCase(difficulty)) return WarBot.AI;
+        throw badRequest("Bot difficulty must be easy, hard or ai.");
     }
 
     @PostMapping("/{code}/start")
@@ -318,12 +324,27 @@ public class GameSessionController {
         Party mover = activeParty(room, seat, request.characterId());
         validateDestination(request.x(), request.y());
         double[] target = snapToMountDoom(room, request.x(), request.y());
-        MovementPathCalculator.Result result = calculateMove(room, mover, target[0], target[1]);
+        List<TerrainRegion> regions = regions();
+        MovementPathCalculator.Result result = calculateMove(room, mover, target[0], target[1], regions);
+        List<WayOptionView> ways = new ArrayList<>();
+        ways.add(new WayOptionView(WILDS, "Wilds", target[0], target[1], result.miles(), result.movementPoints(),
+            mover.movementRemaining - result.movementPoints(), result.riverCrossings(), true,
+            segmentViews(result.segments()), List.of(new double[] {mover.x, mover.y}, target),
+            List.of(new double[] {mover.x, mover.y}, target)));
+        for (TravelNetwork.Kind kind : TravelNetwork.Kind.values()) {
+            TravelNetwork.Journey journey = journey(room, mover, target, kind, regions);
+            if (journey != null) ways.add(new WayOptionView(kind.key(), journey.name(), journey.end()[0], journey.end()[1],
+                journey.miles(), journey.movementPoints(), mover.movementRemaining - journey.movementPoints(), 0,
+                journey.complete(), segmentViews(journey.segments()), journey.path(), journey.wholePath()));
+        }
         return new MovementPreviewView(target[0], target[1], result.miles(), result.movementPoints(),
             mover.movementRemaining - result.movementPoints(), result.riverCrossings(),
-            result.destinationTerrain(), result.segments().stream()
-                .map(segment -> new MovementSegmentView(segment.terrain(), segment.miles(),
-                    segment.movementPoints())).toList());
+            result.destinationTerrain(), segmentViews(result.segments()), ways);
+    }
+
+    private static List<MovementSegmentView> segmentViews(List<MovementPathCalculator.Segment> segments) {
+        return segments.stream().map(segment -> new MovementSegmentView(segment.terrain(), segment.miles(),
+            segment.movementPoints())).toList();
     }
 
     @PostMapping("/{code}/move")
@@ -334,17 +355,32 @@ public class GameSessionController {
         String seat = authenticate(room, http);
         Party mover = activeParty(room, seat, request.characterId());
         validateDestination(request.x(), request.y());
-        applyMove(room, mover, request.x(), request.y());
+        applyMove(room, mover, request.x(), request.y(), request.way());
         save(room);
         return view(room, seat);
     }
 
-    /** Moves the active party (a player's or a bot's), checking the rules. */
+    /** Moves the active party (a player's or a bot's) straight through the wilds. */
     private void applyMove(Room room, Party mover, double x, double y) {
+        applyMove(room, mover, x, y, WILDS);
+    }
+
+    /** Moves the active party by the wilds, a road or a river, checking the rules. */
+    private void applyMove(Room room, Party mover, double x, double y, String way) {
         if (mover.moved) throw conflict("This party has already moved this turn.");
         if (mover.attacked) throw conflict("A party cannot move after attacking.");
         double[] target = snapToMountDoom(room, x, y);
-        MovementPathCalculator.Result movement = calculateMove(room, mover, target[0], target[1]);
+        List<TerrainRegion> regions = regions();
+        if (way != null && !WILDS.equals(way)) {
+            TravelNetwork.Kind kind = Arrays.stream(TravelNetwork.Kind.values())
+                .filter(item -> item.key().equals(way)).findFirst()
+                .orElseThrow(() -> badRequest("Choose the wilds, a road or a river."));
+            TravelNetwork.Journey journey = journey(room, mover, target, kind, regions);
+            if (journey == null) throw conflict("No " + kind.key() + " helps on that journey.");
+            takeWay(room, mover, journey, (px, py) -> terrainAt(room, px, py, regions), GameSessionController::rollDie);
+            return;
+        }
+        MovementPathCalculator.Result movement = calculateMove(room, mover, target[0], target[1], regions);
         if (movement.movementPoints() > mover.movementRemaining + 0.0001) {
             throw conflict(String.format(Locale.ROOT,
                 "That move costs %.1f movement points; only %.1f remain.",
@@ -352,21 +388,13 @@ public class GameSessionController {
         }
         mover.x = target[0];
         mover.y = target[1];
+        mover.march = null;
+        mover.onWay = false;
         mover.moved = true;
         mover.movementRemaining = Math.max(0, mover.movementRemaining - movement.movementPoints());
         mover.terrain = movement.destinationTerrain();
         mover.hidden = concealed(room, mover, mover.terrain);
-        Party encounter = room.parties.stream()
-            .filter(party -> party.alive && !party.id.equals(mover.id) && !party.team.equals(mover.team)
-                && sameLocation(mover.x, mover.y, party.x, party.y))
-            .findFirst().orElse(null);
-        if (encounter != null) {
-            mover.hidden = false;
-            mover.visibleUntilRound = room.round;
-            encounter.hidden = false;
-            encounter.visibleUntilRound = room.round;
-            room.events.add(mover.name + " and " + encounter.name + " made contact.");
-        } else if (!mover.hidden) {
+        if (!makeContact(room, mover) && !mover.hidden) {
             room.events.add(String.format(Locale.ROOT,
                 "%s moved %.1f map miles, spending %.1f movement points%s.",
                 mover.name, movement.miles(), movement.movementPoints(),
@@ -376,6 +404,110 @@ public class GameSessionController {
         advanceIfNoActions(room);
     }
 
+    /** What the ground is at a spot, for the rules that need it without the database. */
+    interface Ground {
+        String at(double x, double y);
+    }
+
+    private static String terrainAt(Room room, double x, double y, List<TerrainRegion> regions) {
+        return calculateMove(room, x, y, x, y, regions).destinationTerrain();
+    }
+
+    /** Sets out on a road or river: one die, and on a 1 the party's own trouble stops it partway. */
+    static void takeWay(Room room, Party mover, TravelNetwork.Journey journey, Ground ground, IntSupplier d6) {
+        if (d6.getAsInt() > 1) {
+            travelled(room, mover, journey, ground.at(journey.end()[0], journey.end()[1]));
+            makeContact(room, mover);
+            advanceIfNoActions(room);
+            return;
+        }
+        Travel.Interrupted interrupted = Travel.interrupt(TravelNetwork.load("middle-earth"), journey, mover.name,
+            mover.units, isRingBearer(room, mover), RANDOM);
+        TravelNetwork.Journey made = interrupted.made();
+        travelled(room, mover, made, ground.at(made.end()[0], made.end()[1]));
+        mover.trouble = interrupted.trouble();
+        if (!mover.hidden) room.events.add("Trouble on the " + made.name() + " for " + mover.name + ": " + mover.trouble.title + ".");
+    }
+
+    /** The player's answer to trouble: pay its price and finish the march, or leave the route and stop here. */
+    static void settleTrouble(Room room, Party party, boolean pressOn, Ground ground) {
+        Travel.Trouble trouble = party.trouble;
+        if (trouble == null) throw conflict("No trouble is waiting for an answer.");
+        party.trouble = null;
+        if (pressOn) {
+            double[] end = trouble.end();
+            party.x = end[0];
+            party.y = end[1];
+            party.terrain = ground.at(end[0], end[1]);
+            party.movementRemaining = Math.max(0, party.movementRemaining - trouble.points);
+            Travel.March march = trouble.rest(room.round);
+            march.secret = party.hidden;
+            party.march = march;
+            switch (trouble.cost) {
+                case RoadTroubles.DIE -> party.shaken = true;
+                case RoadTroubles.UNIT -> party.units = Math.max(1, party.units - 1);
+                case RoadTroubles.BURDEN -> addBurden(room, 1);
+                default -> party.weary = RoadTroubles.WEARY_POINTS;
+            }
+        }
+        if (!party.hidden) {
+            room.events.add(pressOn ? party.name + " pressed on along the " + trouble.name + ". "
+                + RoadTroubles.costText(trouble.cost) + "." : party.name + " left the " + trouble.name + " and stopped for the day.");
+            Chronicle.record(room, "trouble", party.name, trouble.title, placeName(room, party.x, party.y), trouble.name);
+        }
+        makeContact(room, party);
+        advanceIfNoActions(room);
+    }
+
+    @PostMapping("/{code}/trouble")
+    @Transactional
+    public GameView trouble(@PathVariable String code, HttpServletRequest http,
+                            @RequestBody TroubleRequest request) {
+        Room room = requireActiveGame(code);
+        String seat = authenticate(room, http);
+        Party party = turnParty(room, seat, request.characterId());
+        List<TerrainRegion> regions = regions();
+        settleTrouble(room, party, request.pressOn(), (x, y) -> terrainAt(room, x, y, regions));
+        save(room);
+        return view(room, seat);
+    }
+
+    /**
+     * Puts a party at the end of a road or river march. Everyone sees it until its next turn, whatever
+     * ground it stops on; only a Ring-bearer wearing the Ring goes unseen.
+     */
+    static void travelled(Room room, Party mover, TravelNetwork.Journey journey, String terrain) {
+        Travel.March march = Travel.March.of(journey, room.round, mover.hidden);
+        mover.x = journey.end()[0];
+        mover.y = journey.end()[1];
+        mover.moved = true;
+        mover.movementRemaining = Math.max(0, mover.movementRemaining - journey.movementPoints());
+        mover.terrain = terrain;
+        mover.onWay = true;
+        mover.hidden = isRingBearer(room, mover) && mover.ringWorn && room.corruption < BURDEN_MAX;
+        march.secret = mover.hidden;
+        mover.march = march;
+        if (!mover.hidden) {
+            room.events.add(String.format(Locale.ROOT, "%s took the %s for %.0f miles.",
+                mover.name, journey.name(), journey.miles()));
+        }
+    }
+
+    /** Reveals the mover and any enemy standing where it stopped. */
+    private static boolean makeContact(Room room, Party mover) {
+        Party encounter = room.parties.stream()
+            .filter(party -> party.alive && !party.id.equals(mover.id) && !party.team.equals(mover.team)
+                && sameLocation(mover.x, mover.y, party.x, party.y))
+            .findFirst().orElse(null);
+        if (encounter == null) return false;
+        mover.hidden = false;
+        mover.visibleUntilRound = room.round;
+        encounter.hidden = false;
+        encounter.visibleUntilRound = room.round;
+        room.events.add(mover.name + " and " + encounter.name + " made contact.");
+        return true;
+    }
+
     @PostMapping("/{code}/attack")
     @Transactional
     public GameView attack(@PathVariable String code, HttpServletRequest http,
@@ -383,7 +515,13 @@ public class GameSessionController {
         Room room = requireActiveGame(code);
         String seat = authenticate(room, http);
         Party attacker = activeParty(room, seat, request.characterId());
-        applyAttack(room, attacker, request.targetId());
+        Battle.Tactic tactic;
+        try {
+            tactic = Battle.Tactic.of(request.tactic());
+        } catch (IllegalArgumentException unknown) {
+            throw badRequest(unknown.getMessage());
+        }
+        applyAttack(room, attacker, request.targetId(), tactic);
         save(room);
         return view(room, seat);
     }
@@ -551,6 +689,11 @@ public class GameSessionController {
         List<Party> order = turnOrder(room);
         if (room.turnIndex >= order.size()) return;
         Party party = order.get(room.turnIndex);
+        if (party.onWay) {
+            // Seen on the road until now; from here the land hides the party again.
+            party.onWay = false;
+            if (party.visibleUntilRound < room.round) party.hidden = concealed(room, party, party.terrain);
+        }
         if (Heroes.has(party, Heroes.STING)) {
             double reach = 120 / room.mapWidthMiles * 100;
             List<Party> found = room.parties.stream()
@@ -569,11 +712,27 @@ public class GameSessionController {
     record Matchup(int attackDice, int attackModifier, int defenseDice, int defenseModifier, List<String> notes) {}
 
     static Matchup matchup(Room room, Party attacker, Party defender, Objective city) {
+        return matchup(room, attacker, defender, city, Battle.Tactic.ASSAULT);
+    }
+
+    static Matchup matchup(Room room, Party attacker, Party defender, Objective city, Battle.Tactic tactic) {
         List<String> notes = new ArrayList<>();
         int attackDice = Battle.dice(attacker);
-        int attackModifier = attacker.attackBoost;
+        int attackModifier = attacker.attackBoost + tactic.attackBonus();
         int defenseDice = defender != null ? Battle.dice(defender) : Battle.dice(city);
+        if (tactic != Battle.Tactic.ASSAULT) notes.add(tactic.label + ": " + tactic.text);
+        int unflanked = defenseDice;
+        defenseDice = tactic.defenseDice(defenseDice);
+        if (defenseDice < unflanked) notes.add("Flanked: the defender rolls 1 die fewer");
         int defenseModifier = defender != null ? defenseModifier(defender) : 0;
+        if (attacker.shaken && attackDice > 1) {
+            attackDice -= 1;
+            notes.add("Trouble on the road: " + attacker.name + " −1 die");
+        }
+        if (defender != null && defender.shaken && defenseDice > 1) {
+            defenseDice -= 1;
+            notes.add("Trouble on the road: " + defender.name + " −1 die");
+        }
         if (Heroes.DEAD.equals(attacker.charge)) {
             attackDice += 3;
             notes.add("Army of the Dead: +3 dice");
@@ -657,6 +816,16 @@ public class GameSessionController {
 
     /** The active party (a player's or a bot's) attacks a party or stronghold it stands on. */
     static void applyAttack(Room room, Party attacker, String targetId) {
+        applyAttack(room, attacker, targetId, Battle.Tactic.ASSAULT);
+    }
+
+    /** Whether a teammate's party stands within reach to fall on the enemy's flank. */
+    static boolean flankSupport(Room room, Party attacker) {
+        return room.parties.stream().anyMatch(other -> other.alive && other != attacker && other.team.equals(attacker.team)
+            && mapDistance(other.x, other.y, attacker.x, attacker.y) <= Battle.FLANK_REACH);
+    }
+
+    static void applyAttack(Room room, Party attacker, String targetId, Battle.Tactic tactic) {
         if (attacker.attacked) throw conflict("This party has already attacked this turn.");
         Party defender = room.parties.stream()
             .filter(party -> party.alive && !party.team.equals(attacker.team)
@@ -666,8 +835,9 @@ public class GameSessionController {
             if (!defender.id.equals(targetId)) {
                 throw conflict("Defeat the defending party before attacking a stronghold.");
             }
+            requireTactic(room, attacker, tactic, false);
             attacker.attacked = true;
-            fight(room, attacker, defender, GameSessionController::rollDie);
+            fight(room, attacker, defender, GameSessionController::rollDie, tactic);
             finishAction(room);
             return;
         }
@@ -679,9 +849,27 @@ public class GameSessionController {
             throw conflict("Attack requires direct contact with an enemy party or stronghold.");
         }
         if (objective.owner.equals(attacker.team)) throw conflict("Your team already controls this stronghold.");
+        requireTactic(room, attacker, tactic, true);
         attacker.attacked = true;
-        siege(room, attacker, objective, GameSessionController::rollDie);
+        siege(room, attacker, objective, GameSessionController::rollDie, tactic);
         finishAction(room);
+    }
+
+    private static void requireTactic(Room room, Party attacker, Battle.Tactic tactic, boolean againstWalls) {
+        String refusal = tactic.refusal(againstWalls, flankSupport(room, attacker));
+        if (refusal != null) throw conflict(refusal);
+    }
+
+    /** After a failed attack: a probe pulls back unharmed; a charge loses one more unit if it can spare one. */
+    private static void repelled(Room room, Party attacker, Battle.Tactic tactic) {
+        if (tactic.safeOnFail()) return;
+        applyLoss(room, attacker);
+        if (tactic.extraLossOnFail() > 0 && attacker.alive && attacker.units > 0) applyLoss(room, attacker);
+    }
+
+    private static int repelledLosses(int unitsBefore, Battle.Tactic tactic) {
+        if (tactic.safeOnFail()) return 0;
+        return tactic.extraLossOnFail() > 0 && unitsBefore > 1 ? 2 : 1;
     }
 
     // ------------------------------------------------------------------ bots
@@ -704,13 +892,31 @@ public class GameSessionController {
         if (!"campaign".equals(room.status) || room.winner != null) return;
         Party bot = currentTurnParty(room);
         if (bot.bot == null || !bot.alive) return;
+        WarBot.Choice choice = WarBot.AI.equals(bot.bot) ? warAi.take(room.code, turnKey(room, bot)) : null;
+        if (choice != null) WarBot.playChoice(room, bot, botActions(), RANDOM, choice);
+        else WarBot.playTurn(room, bot, botActions(), RANDOM);
+        save(room);
+    }
+
+    private static String turnKey(Room room, Party bot) {
+        return room.round + ":" + bot.id;
+    }
+
+    /** The real rules, for a bot to act through. */
+    private WarBot.Actions botActions() {
         List<TerrainRegion> regions = terrainRegions.findByMapKeyAndMapLayerOrderByIdAsc("middle-earth", "middle-earth");
-        WarBot.playTurn(room, bot, new WarBot.Actions() {
+        return new WarBot.Actions() {
             @Override
             public double cost(Room r, Party party, double x, double y) {
                 double[] target = snapToMountDoom(r, x, y);
                 return MovementPathCalculator.calculate(party.x, party.y, target[0], target[1], r.mapWidthMiles,
                     r.mountDoomX, r.mountDoomY, regions).movementPoints();
+            }
+
+            @Override
+            public String terrain(Room r, double x, double y) {
+                return MovementPathCalculator.calculate(x, y, x, y, r.mapWidthMiles, r.mountDoomX, r.mountDoomY, regions)
+                    .destinationTerrain();
             }
 
             @Override
@@ -732,8 +938,7 @@ public class GameSessionController {
             public void endTurn(Room r) {
                 advanceTurn(r);
             }
-        }, RANDOM);
-        save(room);
+        };
     }
 
     /** Queues the next bot turn if a bot is to act. */
@@ -741,13 +946,24 @@ public class GameSessionController {
         if (!"campaign".equals(room.status) || room.winner != null) return;
         List<Party> order = turnOrder(room);
         if (order.isEmpty() || room.turnIndex >= order.size()) return;
-        if (order.get(room.turnIndex).bot != null) bots.schedule(room.code, this::playBotTurn, room.lastBattle == null ? null : room.lastBattle.id);
+        Party next = order.get(room.turnIndex);
+        // An AI bot starts thinking now, so its answer is usually ready when the pause ends.
+        if (WarBot.AI.equals(next.bot)) warAi.think(room.code, turnKey(room, next), () ->
+            WarBot.brief(room, next, botActions(), warAi.memory(room.code, next.id)));
+        if (next.bot != null) bots.schedule(room.code, this::playBotTurn, room.lastBattle == null ? null : room.lastBattle.id);
     }
 
     /** One battle between two parties: one die per unit, the higher total wins, the loser loses one unit. */
     static Battle.Result fight(Room room, Party attacker, Party defender, IntSupplier d6) {
-        Matchup matchup = matchup(room, attacker, defender, null);
+        return fight(room, attacker, defender, d6, Battle.Tactic.ASSAULT);
+    }
+
+    static Battle.Result fight(Room room, Party attacker, Party defender, IntSupplier d6, Battle.Tactic tactic) {
+        Matchup matchup = matchup(room, attacker, defender, null, tactic);
+        int unitsBefore = attacker.units;
         attacker.charge = null;
+        attacker.shaken = false;
+        defender.shaken = false;
         Battle.Result result = Battle.roll(matchup.attackDice(), matchup.attackModifier(),
             matchup.defenseDice(), matchup.defenseModifier(), d6);
         reveal(room, attacker);
@@ -755,11 +971,14 @@ public class GameSessionController {
         Party loser = result.attackerWon() ? defender : attacker;
         Party winner = result.attackerWon() ? attacker : defender;
         boolean warded = warded(loser);
+        boolean probed = loser == attacker && tactic.safeOnFail();
         String place = placeName(room, defender.x, defender.y);
-        room.events.add(String.format(Locale.ROOT, "%s attacked %s: %s vs. %s. %s",
+        room.events.add(String.format(Locale.ROOT, "%s%s attacked %s: %s vs. %s. %s",
+            tactic == Battle.Tactic.ASSAULT ? "" : tactic.label + "! ",
             attacker.name, defender.name, dice(result.attackerDice(), result.attackerTotal()),
             dice(result.defenderDice(), result.defenderTotal()),
             warded ? "You shall not pass: " + loser.name + " lost nothing."
+                : probed ? attacker.name + " pulled back without loss."
                 : loser.units > 0 ? loser.name + " lost 1 unit." : loser.name + " was defeated."));
         if (warded) {
             Chronicle.record(room, "ward", loser.name, winner.name, place, null);
@@ -767,7 +986,8 @@ public class GameSessionController {
             boolean dies = loser.units == 0;
             String kind = result.attackerWon() ? (dies ? "battle-slew" : "battle-won") : (dies ? "battle-perished" : "battle-repelled");
             Chronicle.record(room, kind, attacker.name, defender.name, place, null);
-            applyLoss(room, loser);
+            if (loser == attacker) repelled(room, attacker, tactic);
+            else applyLoss(room, loser);
         }
         room.lastBattle = BattleLog.of(room, attacker, defender.id, defender.name, defender.units,
             defender.initialUnits, !defender.alive, result, null);
@@ -776,6 +996,8 @@ public class GameSessionController {
             room.lastBattle.attackerLosses = 0;
             room.lastBattle.defenderLosses = 0;
             room.lastBattle.notes.add("You shall not pass: " + loser.name + " lost nothing");
+        } else if (loser == attacker) {
+            room.lastBattle.attackerLosses = repelledLosses(unitsBefore, tactic);
         }
         checkVictory(room);
         return result;
@@ -787,8 +1009,14 @@ public class GameSessionController {
      * stronghold with no garrison left captures it.
      */
     static Battle.Result siege(Room room, Party attacker, Objective objective, IntSupplier d6) {
-        Matchup matchup = matchup(room, attacker, null, objective);
+        return siege(room, attacker, objective, d6, Battle.Tactic.ASSAULT);
+    }
+
+    static Battle.Result siege(Room room, Party attacker, Objective objective, IntSupplier d6, Battle.Tactic tactic) {
+        Matchup matchup = matchup(room, attacker, null, objective, tactic);
+        int unitsBefore = attacker.units;
         attacker.charge = null;
+        attacker.shaken = false;
         Battle.Result result = Battle.roll(matchup.attackDice(), matchup.attackModifier(),
             matchup.defenseDice(), matchup.defenseModifier(), d6);
         boolean captured = result.attackerWon() && objective.units == 0;
@@ -800,12 +1028,15 @@ public class GameSessionController {
             if (warded) {
                 outcome = objective.name + " held; you shall not pass: " + attacker.name + " lost nothing.";
                 Chronicle.record(room, "ward", attacker.name, objective.name, null, null);
+            } else if (tactic.safeOnFail()) {
+                outcome = objective.name + " held; " + attacker.name + " pulled back without loss.";
+                Chronicle.record(room, "siege-held", attacker.name, objective.name, "at " + objective.name, null);
             } else {
                 outcome = objective.name + " held; " + (attacker.units > 0
                     ? attacker.name + " lost 1 unit." : attacker.name + " was defeated.");
                 Chronicle.record(room, attacker.units > 0 ? "siege-held" : "battle-perished", attacker.name,
                     objective.name, "at " + objective.name, null);
-                applyLoss(room, attacker);
+                repelled(room, attacker, tactic);
             }
         } else if (captured) {
             outcome = attacker.name + " captured " + objective.name + ".";
@@ -825,6 +1056,8 @@ public class GameSessionController {
         if (warded) {
             room.lastBattle.attackerLosses = 0;
             room.lastBattle.notes.add("You shall not pass: " + attacker.name + " lost nothing");
+        } else if (!result.attackerWon()) {
+            room.lastBattle.attackerLosses = repelledLosses(unitsBefore, tactic);
         }
         checkVictory(room);
         return result;
@@ -940,6 +1173,8 @@ public class GameSessionController {
      */
     static final double MOUNT_DOOM_REACH = 2.5;
 
+    static final String WILDS = Travel.WILDS;
+
     /** Distance in % of map width; y is % of height, and the map is half as tall as wide. */
     static double mapDistance(double x1, double y1, double x2, double y2) {
         return Math.hypot(x1 - x2, (y1 - y2) * 0.5);
@@ -955,11 +1190,36 @@ public class GameSessionController {
             ? new double[] {room.mountDoomX, room.mountDoomY} : new double[] {x, y};
     }
 
-    private MovementPathCalculator.Result calculateMove(Room room, Party mover, double x, double y) {
-        List<TerrainRegion> regions = terrainRegions.findByMapKeyAndMapLayerOrderByIdAsc(
-            "middle-earth", "middle-earth");
-        return MovementPathCalculator.calculate(mover.x, mover.y, x, y, room.mapWidthMiles,
+    private List<TerrainRegion> regions() {
+        return terrainRegions.findByMapKeyAndMapLayerOrderByIdAsc("middle-earth", "middle-earth");
+    }
+
+    private static MovementPathCalculator.Result calculateMove(Room room, Party mover, double x, double y,
+                                                               List<TerrainRegion> regions) {
+        return calculateMove(room, mover.x, mover.y, x, y, regions);
+    }
+
+    private static MovementPathCalculator.Result calculateMove(Room room, double fromX, double fromY,
+                                                               double x, double y, List<TerrainRegion> regions) {
+        return MovementPathCalculator.calculate(fromX, fromY, x, y, room.mapWidthMiles,
             room.mountDoomX, room.mountDoomY, regions);
+    }
+
+    /** The road or river march this party can make towards a spot this turn, or null if none helps. */
+    static TravelNetwork.Journey journey(Room room, Party mover, double[] target, TravelNetwork.Kind kind,
+                                         List<TerrainRegion> regions) {
+        TravelNetwork network = TravelNetwork.load("middle-earth");
+        TravelNetwork.Wilds wilds = (fromX, fromY, toX, toY) -> {
+            MovementPathCalculator.Result leg = calculateMove(room, fromX, fromY, toX, toY, regions);
+            return new TravelNetwork.Leg(leg.miles(), leg.movementPoints(), leg.riverCrossings(), leg.segments());
+        };
+        TravelNetwork.Journey whole = network.route(kind, new TravelNetwork.Trip(mover.x, mover.y, target[0], target[1],
+            room.mapWidthMiles, wilds, (x, y) -> TravelNetwork.MILES_PER_POINT,
+            new double[] {room.mountDoomX, room.mountDoomY}));
+        TravelNetwork.Journey reached = whole == null ? null : network.within(whole, mover.movementRemaining);
+        // Mount Doom is only ever reached through the wilds.
+        return reached == null || mapDistance(reached.end()[0], reached.end()[1], room.mountDoomX, room.mountDoomY)
+            <= MOUNT_DOOM_REACH ? null : reached;
     }
 
     private static void validateDestination(double x, double y) {
@@ -986,6 +1246,7 @@ public class GameSessionController {
     static void advanceIfNoActions(Room room) {
         if (room.winner != null) return;
         Party active = currentTurnParty(room);
+        if (active.trouble != null) return;
         boolean canMove = !active.moved && !active.attacked && active.movementRemaining > 0.0001;
         boolean canAttack = !active.attacked && hasAttackTarget(room, active);
         boolean canDestroyRing = "frodo".equals(active.id) && "frodo".equals(room.ringHolder)
@@ -1018,10 +1279,14 @@ public class GameSessionController {
         for (Party party : room.parties) {
             party.moved = false;
             party.attacked = false;
-            party.movementRemaining = party.movementMax;
+            party.movementRemaining = Math.max(0, party.movementMax - party.weary);
+            party.weary = 0;
+            party.trouble = null;
             party.ringWorn = false;
             party.charge = null;
-            if (party.visibleUntilRound < room.round) {
+            if (party.onWay) {
+                party.hidden = false;
+            } else if (party.visibleUntilRound < room.round) {
                 party.hidden = concealed(room, party, party.terrain);
             }
         }
@@ -1038,7 +1303,14 @@ public class GameSessionController {
         return room;
     }
 
+    /** The party whose turn it is, once any trouble on the road is dealt with. */
     private Party activeParty(Room room, String seat, String characterId) {
+        Party party = turnParty(room, seat, characterId);
+        if (party.trouble != null) throw conflict("First decide what to do about the trouble on the " + party.trouble.name + ".");
+        return party;
+    }
+
+    private Party turnParty(Room room, String seat, String characterId) {
         Party party = room.parties.stream()
             .filter(item -> item.id.equals(seat))
             .findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN,
@@ -1142,7 +1414,10 @@ public class GameSessionController {
                     party.armorClass, party.ring && "frodo".equals(room.ringHolder), party.alive,
                     party.hidden, party.playerName, hidden ? null : party.moved,
                     hidden ? null : party.attacked, hidden ? null : party.terrain, party.bot,
-                    heroView(party.name, party), party.ringWorn
+                    heroView(party.name, party), party.ringWorn,
+                    hidden ? null : Travel.March.view(party.march, host || ownTeam == null || !ownTeam.equals(party.team)),
+                    party == ownParty ? Travel.Trouble.view(party.trouble) : null,
+                    !hidden && party.shaken, hidden ? 0 : party.weary
                 );
             }).toList();
         List<SeatView> seatViews = room.parties.stream()
@@ -1369,12 +1644,18 @@ public class GameSessionController {
     private record CreateGameRequest(String playerName, Double mapWidthMiles, Integer players, String chatMode) {}
     private record JoinGameRequest(String playerName, String characterId, String representative) {}
     private record CharacterRequest(String characterId) {}
-    private record MoveRequest(String characterId, double x, double y) {}
+    /** {@code way} is "wilds", "road" or "river"; older pages leave it out and go through the wilds. */
+    private record MoveRequest(String characterId, double x, double y, String way) {}
+    private record TroubleRequest(String characterId, boolean pressOn) {}
     private record MovementPreviewView(double x, double y, double miles, double movementPoints, double remaining,
                                        int riverCrossings, String destinationTerrain,
-                                       List<MovementSegmentView> segments) {}
+                                       List<MovementSegmentView> segments, List<WayOptionView> ways) {}
+    /** One way to make a move. When it isn't complete, x and y are as far as the party gets this turn. */
+    private record WayOptionView(String way, String name, double x, double y, double miles, double movementPoints,
+                                 double remaining, int riverCrossings, boolean complete,
+                                 List<MovementSegmentView> segments, List<double[]> path, List<double[]> wholePath) {}
     private record MovementSegmentView(String terrain, double miles, double movementPoints) {}
-    private record AttackRequest(String characterId, String targetId) {}
+    private record AttackRequest(String characterId, String targetId, String tactic) {}
     private record BotRequest(String characterId, String difficulty, String representative) {}
     record SeatView(String id, String name, String team, String army, int initialUnits,
                            String playerName, boolean connected, List<String> representatives, String bot,
@@ -1386,7 +1667,8 @@ public class GameSessionController {
                              double movementMax, int attackBoost, int armorClass, boolean ring,
                              boolean alive, boolean hidden, String playerName,
                              Boolean moved, Boolean attacked, String terrain, String bot,
-                             HeroView ability, boolean ringWorn) {}
+                             HeroView ability, boolean ringWorn, Travel.MarchView march,
+                             Travel.TroubleView trouble, boolean shaken, int weary) {}
     record ObjectiveView(String id, String name, double x, double y, String owner,
                                  int armorClass, int units, int initialUnits) {}
     record GameView(String code, String status, double mapWidthMiles, int round,
@@ -1564,6 +1846,16 @@ public class GameSessionController {
         public String charge;
         /** The Ring-bearer wears the Ring this round. */
         public boolean ringWorn;
+        /** Took a road or river this turn, so everyone sees it until its next turn. */
+        public boolean onWay;
+        /** The last road or river march; null after a move through the wilds. */
+        public Travel.March march;
+        /** Trouble on the road waiting for this player's answer; nothing else can be done until then. */
+        public Travel.Trouble trouble;
+        /** One fewer die in the next battle, after trouble on a road or river. */
+        public boolean shaken;
+        /** Movement points missing from the next turn, after trouble on a road or river. */
+        public int weary;
 
         public Party() {}
 

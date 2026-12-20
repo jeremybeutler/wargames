@@ -14,6 +14,67 @@ import java.util.function.IntSupplier;
 final class Battle {
     private Battle() {}
 
+    /** How far (in % of map width) an ally can stand from a battle and still fall on the enemy's flank. */
+    static final double FLANK_REACH = 3.0;
+
+    /**
+     * How the attacker fights, chosen for each attack. Every tactic changes one thing:
+     * a charge hits harder but costs more if it fails; a flank needs an ally close by and takes a die
+     * from the defender; a probe is cautious and costs nothing if it fails.
+     */
+    enum Tactic {
+        ASSAULT("Assault", "Straight at them."),
+        CHARGE("Charge", "+1 on every die, but a failed charge costs 1 more unit (never your last). Armies only: walls break charges."),
+        FLANK("Flank", "An ally within reach strikes their side: the defender rolls one die fewer."),
+        PROBE("Probe", "-1 on every die, but a failed probe costs nothing.");
+
+        final String label;
+        final String text;
+
+        Tactic(String label, String text) {
+            this.label = label;
+            this.text = text;
+        }
+
+        String key() {
+            return name().toLowerCase(java.util.Locale.ROOT);
+        }
+
+        /** The tactic named by {@code key}; an assault when none is named. */
+        static Tactic of(String key) {
+            if (key == null || key.isBlank()) return ASSAULT;
+            for (Tactic tactic : values()) if (tactic.key().equalsIgnoreCase(key.trim())) return tactic;
+            throw new IllegalArgumentException("No such tactic: " + key);
+        }
+
+        /** Added to every attacking die. */
+        int attackBonus() {
+            return this == CHARGE ? 1 : this == PROBE ? -1 : 0;
+        }
+
+        /** The defender's dice once the tactic has done its work: a flank takes one, never the last. */
+        int defenseDice(int dice) {
+            return this == FLANK ? Math.max(1, dice - 1) : dice;
+        }
+
+        /** A failed probe costs the attacker nothing. */
+        boolean safeOnFail() {
+            return this == PROBE;
+        }
+
+        /** Units a failed attack costs on top of the usual loss: a charge loses one more, if it can spare it. */
+        int extraLossOnFail() {
+            return this == CHARGE ? 1 : 0;
+        }
+
+        /** Why this tactic can't be used here, or null if it can. */
+        String refusal(boolean againstWalls, boolean allyNear) {
+            if (this == CHARGE && againstWalls) return "Walls break a charge: charge armies, not castles.";
+            if (this == FLANK && !allyNear) return "A flank needs an ally's army within reach of the battle.";
+            return null;
+        }
+    }
+
     record Result(List<Integer> attackerDice, List<Integer> defenderDice,
                   int attackerTotal, int defenderTotal) {
         boolean attackerWon() { return attackerTotal > defenderTotal; }

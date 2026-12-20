@@ -2,6 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { HOUSES, houseColor, houseInk, isDead, sigil, PLACE_KINDS_WITH_LABELS } from './houses.js'
 import TableTalk from '../TableTalk.vue'
+import TroubleCard from '../TroubleCard.vue'
+import TacticPicker from '../TacticPicker.vue'
+import { FLANK_REACH, TACTICS, usableTactic, withTactic } from '../tactics.js'
+import { fromHere, march, pickWay, svgPoints, wildTrack } from '../march.js'
+import { playSound, soundOn, toggleSound, unlockAudio } from '../sounds.js'
 
 const props = defineProps({ initialCode: { type: String, default: '' } })
 const emit = defineEmits(['exit'])
@@ -9,9 +14,13 @@ const emit = defineEmits(['exit'])
 const API = '/api/thrones'
 const SAVED_KEY = 'thrones-saved-seats'
 const GUIDE_KEY = 'thrones-guide-seen'
-const TILE_MANIFEST = '/map-assets/westeros/tiles/tiles.json'
+// Bump MAP_ART when the map art changes: browsers keep map images for a day.
+const MAP_ART = 'v=2'
+const MAP_IMAGE = `/map-assets/westeros/map.webp?${MAP_ART}`
+const TILE_MANIFEST = `/map-assets/westeros/tiles/tiles.json?${MAP_ART}`
 const BASE_MAP_WIDTH = 4096
 const MIN_ZOOM = 1
+const OPENING_WIDTH = 900   // px; the narrowest the map opens, so castles stay apart on phones
 
 // ------------------------------------------------------------------ state
 const view = ref('home') // home | host | seat | lobby | game
@@ -24,7 +33,7 @@ const busy = ref(false)
 const joinCode = ref(props.initialCode || '')
 const playerName = ref('')
 const hostName = ref('')
-const mapWidthMiles = ref(2500)
+const mapWidthMiles = ref(2250)
 // Table talk for the game, chosen by the host: off, text, voice or both.
 const chatMode = ref('text')
 const CHAT_MODES = [
@@ -146,26 +155,37 @@ function winChance(attackDice, defenseDice, attackMod = 0, defenseMod = 0) {
   return chance
 }
 
+// How the next attack is fought (see tactics.js); a flank needs a partner's army within reach.
+const tactic = ref('assault')
+const tactics = Object.fromEntries(TACTICS.map(item => [item.key, item.label]))
+const allyNear = computed(() => Boolean(own.value && own.value.x !== null && houses.value.some(other =>
+  other.alive && other.id !== own.value.id && other.x !== null && allied(own.value.id, other.id)
+  && Math.hypot(other.x - own.value.x, other.y - own.value.y) <= FLANK_REACH)))
 const attackTargets = computed(() => {
   if (!isMyTurn.value || !own.value || own.value.attacksLeft <= 0) return []
   const myMod = (own.value.sworn ? 1 : 0) + (own.value.screamers ? 1 : 0)
+  const target = (fields, againstWalls, theirMod) => {
+    const used = usableTactic(tactic.value, { againstWalls, allyNear: allyNear.value })
+    const odds = withTactic(used, { attackMod: myMod, defenseDice: fields.dice })
+    return { ...fields, tactic: used, dice: odds.defenseDice, odds: winChance(dice(own.value), odds.defenseDice, odds.attackMod, theirMod) }
+  }
   if (enemiesHere.value.length) {
     return enemiesHere.value.map(enemy => {
       const helpers = houses.value.filter(other => other.alive && other.id !== enemy.id && other.x !== null
         && allied(enemy.id, other.id) && same(other.x, other.y, enemy.x, enemy.y))
       const theirDice = (dice(enemy) || 1) + helpers.reduce((sum, helper) => sum + (helper.units || 0), 0)
-      return { id: enemy.id, label: enemy.leader, house: enemy.id, dice: theirDice, kind: 'army',
-        odds: winChance(dice(own.value), theirDice, myMod, enemy.sworn ? 1 : 0) }
+      return target({ id: enemy.id, label: enemy.leader, house: enemy.id, dice: theirDice, kind: 'army' }, false, enemy.sworn ? 1 : 0)
     })
   }
   const castle = castleHere.value
   if (castle && castle.owner !== own.value.id && !allied(own.value.id, castle.owner)) {
-    const theirDice = Math.max(1, castle.units)
-    return [{ id: castle.id, label: castle.name, house: castle.owner, dice: theirDice, kind: 'castle',
-      odds: winChance(dice(own.value), theirDice, myMod, 0) }]
+    return [target({ id: castle.id, label: castle.name, house: castle.owner, dice: Math.max(1, castle.units), kind: 'castle' }, true, 0)]
   }
   return []
 })
+function attackWith(target) {
+  return act('attack', { targetId: target.id, tactic: target.tactic })
+}
 
 const canMove = computed(() => isMyTurn.value && !own.value.moved && !own.value.attacked && own.value.movementRemaining > 0.01)
 const canRecruit = computed(() => isMyTurn.value && castleHere.value?.owner === own.value.id && own.value.recruitedThisTurn < 2)
@@ -259,6 +279,30 @@ const myCastles = computed(() => own.value ? castlesOf(mySide.value) : Math.max(
 const goalLabel = computed(() => !own.value ? 'Leading side' : myCoalition.value ? 'Your coalition' : 'Your house')
 
 const winterIn = computed(() => game.value ? Math.max(0, game.value.winterRound - game.value.round) : 0)
+const seasonOpen = ref(false)
+// What the season does, in plain terms (rules: ThronesGame.startRound, income, terrain; ThronesDeadAi).
+const seasonEffects = computed(() => {
+  const g = game.value
+  if (!g) return []
+  const snow = 'Snow slows armies: 8 miles a movement point instead of 15 on plains. House Stark and the Dead march through it at full speed.'
+  if (g.season === 'Summer') return [
+    `Winter comes in round ${g.winterRound} (a Fate card can bring it sooner). Autumn starts 3 rounds before.`,
+    'The Dead wait beyond the Wall and cannot attack anyone yet.',
+    'No snow south of the Wall: move freely.',
+  ]
+  if (g.season === 'Autumn') return [
+    `The pale veil on the map is snow. It creeps south every round, and in Winter it reaches as far as the Riverlands. ${snow}`,
+    `Winter, and the Long Night, begin in ${plural(winterIn.value, 'round')}. Garrison the Wall now.`,
+    'The Dead still cannot attack.',
+  ]
+  return [
+    `The pale veil is snow, creeping further south each round. ${snow}`,
+    'Castles in the North, on the Wall and beyond it give 1 gold less each turn.',
+    'The Dead can attack. Their three armies gain a unit every round, take the Wall first, then spread south to any castle or army they can reach by land.',
+    'Partners who both fight the Dead are forged in winter: +1 on every die for the rest of the game.',
+    'Only dragons, Valyrian steel (Jon, Jaime, Arya) or Dragonstone\'s dragonglass can slay the Night King, and slaying him destroys every army of the Dead.',
+  ]
+})
 const recentEvents = computed(() => (game.value?.events || []).slice(-60).reverse())
 
 // ------------------------------------------------------------------ map
@@ -279,7 +323,7 @@ const maxZoom = computed(() => {
   void viewportTick.value
   const sharpest = Math.max(BASE_MAP_WIDTH, ...tileLevels.value.map(level => level.width))
   const width = mapWorld.value?.offsetWidth || 1200
-  return Math.max(3, Math.min(16, sharpest / (width * (window.devicePixelRatio || 1))))
+  return Math.max(3, Math.min(24, sharpest / (width * (window.devicePixelRatio || 1))))
 })
 
 const worldStyle = computed(() => ({
@@ -319,7 +363,7 @@ const hdTiles = computed(() => {
       const y1 = Math.min(level.height, (row + 1) * tileHeight + level.bleed)
       tiles.push({
         key: `${level.level}-${row}-${col}`,
-        src: `/map-assets/westeros/tiles/${level.level}/${row}-${col}.webp`,
+        src: `/map-assets/westeros/tiles/${level.level}/${row}-${col}.webp?${MAP_ART}`,
         style: { left: pct(x0 / level.width * 100), top: pct(y0 / level.height * 100),
           width: pct((x1 - x0) / level.width * 100), height: pct((y1 - y0) / level.height * 100) },
       })
@@ -332,10 +376,72 @@ const markers = computed(() => {
   if (!game.value || game.value.status === 'lobby') return []
   const list = []
   for (const castle of castles.value) list.push({ key: `c:${castle.id}`, kind: 'castle', x: castle.x, y: castle.y, castle })
+  const marching = []
   for (const item of houses.value) {
-    if (item.alive && item.x !== null) list.push({ key: `h:${item.id}`, kind: 'house', x: item.x, y: item.y, house: item })
+    if (!item.alive || item.x === null) continue
+    const at = travelPositions.value[item.id]
+    // A marching army is drawn where its march has reached, lifted a little with each stride, outside the fan.
+    if (at) marching.push({ key: `h:${item.id}`, kind: 'house', x: at.x, y: at.y, house: item, travelling: true,
+      style: { left: pct(at.x), top: pct(at.y), marginTop: `${-(at.lift || 0)}px` } })
+    else list.push({ key: `h:${item.id}`, kind: 'house', x: item.x, y: item.y, house: item })
   }
-  return tile(list)
+  return tile(list).concat(marching)
+})
+
+// ---------- Movement animation: armies glide along roads, rivers or across country ----------
+const MAP_RATIO = 1 // the Westeros map is square
+const TRAIL_FADE_MS = 3200
+const travelPositions = ref({})
+const travelTrails = ref([])
+let lastHousePositions = null
+let travelFrame = 0
+const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+function stepTravel(now) {
+  const positions = {}
+  const trails = []
+  for (const trail of travelTrails.value) {
+    const elapsed = now - trail.start
+    const t = Math.min(1, Math.max(0, elapsed / trail.duration))
+    const head = trail.march.at(t)
+    if (t < 1) positions[trail.id] = head
+    const fade = t < 1 ? 1 : Math.max(0, 1 - (elapsed - trail.duration) / TRAIL_FADE_MS)
+    if (fade > 0) trails.push({ ...trail, head, opacity: fade })
+  }
+  travelPositions.value = positions
+  travelTrails.value = trails
+  travelFrame = trails.length ? window.requestAnimationFrame(stepTravel) : 0
+}
+watch(() => game.value?.houses, list => {
+  const next = {}
+  for (const item of list || []) {
+    if (item.alive && item.x !== null) next[item.id] = { x: item.x, y: item.y, march: item.march }
+  }
+  const previous = lastHousePositions
+  lastHousePositions = next
+  if (!previous || reducedMotion) return
+  const now = performance.now()
+  const started = []
+  for (const [id, to] of Object.entries(next)) {
+    if (previous[id] && Math.hypot(to.x - previous[id].x, to.y - previous[id].y) < 0.05) continue
+    const before = travelPositions.value[id] || previous[id]
+    const along = to.march?.round === game.value.round ? to.march.path : null
+    if (!before && !along) continue
+    const path = along?.length > 1 ? fromHere(along, before) : before && wildTrack([before.x, before.y], [to.x, to.y], MAP_RATIO)
+    if (!path) continue
+    const route = march(path, { ratio: MAP_RATIO, mapMiles: game.value.mapWidthMiles })
+    started.push({ id, path, march: route, start: now, duration: route.duration, color: houseColor(id),
+      head: route.at(0), opacity: 1 })
+  }
+  if (!started.length) return
+  const ids = new Set(started.map(trail => trail.id))
+  travelTrails.value = [...travelTrails.value.filter(trail => !ids.has(trail.id)), ...started]
+  travelPositions.value = { ...travelPositions.value, ...Object.fromEntries(started.map(trail => [trail.id, trail.head])) }
+  if (!travelFrame) travelFrame = window.requestAnimationFrame(stepTravel)
+})
+watch(() => game.value?.code, () => {
+  lastHousePositions = null
+  travelTrails.value = []
+  travelPositions.value = {}
 })
 
 /** Castles stay where they are painted; armies sharing a spot fan out around it. */
@@ -353,7 +459,7 @@ function tile(list) {
     armies.forEach((marker, index) => {
       const fan = anchor || armies.length > 1
       const angle = -Math.PI / 2 + index * (Math.PI * 2 / Math.max(armies.length, 3)) + (anchor ? 0.6 : 0)
-      const distance = fan ? 26 : 0
+      const distance = fan ? 22 : 0
       placed.push({ ...marker, style: {
         left: `calc(${marker.x}% + ${Math.cos(angle) * distance}px * var(--marker-scale))`,
         top: `calc(${marker.y}% + ${Math.sin(angle) * distance}px * var(--marker-scale))`,
@@ -363,11 +469,11 @@ function tile(list) {
   })
 }
 function minorCastle(castle) {
-  return !castle.great && !['capital', 'seat', 'city'].includes(castle.kind) && mapZoom.value < 1.75
+  return !castle.great && !['capital', 'seat', 'city'].includes(castle.kind) && mapZoom.value < 1.4
 }
 const labels = computed(() => {
   if (!game.value?.places) return []
-  return game.value.places.filter(place => PLACE_KINDS_WITH_LABELS.includes(place.kind) || mapZoom.value >= 1.6
+  return game.value.places.filter(place => PLACE_KINDS_WITH_LABELS.includes(place.kind) || mapZoom.value >= 1.4
     || (place.kind === 'landmark' && mapZoom.value >= 1.25) || place.kind === 'dead')
 })
 
@@ -399,6 +505,73 @@ function resetView() {
   mapZoom.value = 1
   mapPan.value = { x: 0, y: 0 }
 }
+/**
+ * The map is square, so seen whole it is only as wide as the panel is tall. A game opens with
+ * the map as wide as the panel (wider on phones), at your own army.
+ */
+function openView() {
+  const stage = mapStage.value
+  const world = mapWorld.value
+  if (!stage || !world?.offsetWidth) return
+  // The host's shared screen opens on the whole realm.
+  if (isHost.value && !own.value) {
+    resetView()
+    return
+  }
+  mapZoom.value = clampZoom(Math.max(stage.clientWidth, OPENING_WIDTH) / world.offsetWidth)
+  const spot = own.value && own.value.x !== null ? own.value : { x: 35, y: 50 }
+  mapPan.value = clampPan({
+    x: (0.5 - spot.x / 100) * world.offsetWidth * mapZoom.value,
+    y: (0.5 - spot.y / 100) * world.offsetHeight * mapZoom.value,
+  })
+}
+watch(mapWorld, world => { if (world) openView() }, { flush: 'post' })
+
+// ------------------------------------------------------------------ camera, as in War of the Ring
+// The camera glides to whichever house is taking its turn and follows it as it marches. It stays
+// put while you pick a destination, drag the map, or watch a battle.
+const cameraMoving = ref(false)
+let cameraTimer = 0
+// Following the turns is this screen's own choice, kept on this device: on for players, off for
+// the host's shared screen unless switched on there.
+const FOLLOW_KEY = 'thrones-follow-turns'
+const followChoice = ref(readFollowChoice())
+function readFollowChoice() {
+  try { return localStorage.getItem(FOLLOW_KEY) } catch { return null }
+}
+const following = computed(() => followChoice.value ? followChoice.value === 'on' : !isHost.value)
+function toggleFollow() {
+  followChoice.value = following.value ? 'off' : 'on'
+  try { localStorage.setItem(FOLLOW_KEY, followChoice.value) } catch { /* private mode */ }
+  if (following.value && active.value && active.value.x !== null) focusOn(active.value.x, active.value.y, openingZoom())
+  else if (!following.value && isHost.value && !own.value) resetView()
+}
+let savedCamera = null
+/** The zoom a game opens at: the map as wide as the panel. */
+function openingZoom() {
+  const stage = mapStage.value
+  const world = mapWorld.value
+  if (!stage || !world?.offsetWidth) return 1
+  return Math.max(stage.clientWidth, OPENING_WIDTH) / world.offsetWidth
+}
+function focusOn(x, y, zoom = mapZoom.value) {
+  const world = mapWorld.value
+  if (!world?.offsetWidth) return
+  cameraMoving.value = true
+  mapZoom.value = clampZoom(zoom)
+  mapPan.value = clampPan({
+    x: (0.5 - x / 100) * world.offsetWidth * mapZoom.value,
+    y: (0.5 - y / 100) * world.offsetHeight * mapZoom.value,
+  })
+  window.clearTimeout(cameraTimer)
+  cameraTimer = window.setTimeout(() => { if (!battleShown.value) cameraMoving.value = false }, 950)
+}
+watch(() => [game.value?.activeHouse, active.value?.x, active.value?.y], () => {
+  if (!following.value || view.value !== 'game' || over.value || battleShown.value || destination.value || pointers.size) return
+  const house = active.value
+  if (!house || house.x === null || house.x === undefined) return
+  window.requestAnimationFrame(() => focusOn(house.x, house.y, openingZoom()))
+}, { flush: 'post' })
 function centerOnOwn() {
   if (!own.value || own.value.x === null || !mapWorld.value || !mapStage.value) return
   if (mapZoom.value < 2.5) mapZoom.value = 2.5
@@ -563,7 +736,7 @@ function show(gameView) {
   if (view.value === 'game' && !isHost.value) {
     let seen = true
     try { seen = Boolean(localStorage.getItem(GUIDE_KEY)) } catch { /* private mode */ }
-    if (!seen) openGuide()
+    if (!seen && !guideOpen.value) openGuide()
   }
   if (gameView.longNight && !sessionNumber(`thrones-longnight-${gameView.code}`)) {
     setSession(`thrones-longnight-${gameView.code}`, 1)
@@ -708,10 +881,35 @@ function act(path, body = {}) {
 function cancelMove() {
   destination.value = null
   preview.value = null
+  chosenWay.value = null
   previewLoading.value = false
 }
+// The wilds, a road or a river: whichever the player picks in the move bubble.
+const chosenWay = ref(null)
+const moveWays = computed(() => preview.value?.ways || [])
+const moveCost = computed(() => chosenWay.value || preview.value)
+function chooseWay(way) {
+  chosenWay.value = way
+  destination.value = { x: way.x, y: way.y }
+}
+function wayNote(way) {
+  if (way.remaining < -0.0001) return 'Too far this turn'
+  const points = `${way.movementPoints.toFixed(1)} pts`
+  if (way.way === 'wilds') return points
+  return `${points}${way.complete ? '' : ', stops partway'} · seen by all · 1 in 6 risk`
+}
+function wayTrack(way) {
+  return way.way === 'wilds' ? wildTrack(way.path[0], way.path[way.path.length - 1], MAP_RATIO) : way.path
+}
+const ownTrouble = computed(() => (isMyTurn.value && own.value?.trouble) || null)
+function answerTrouble(pressOn) {
+  return act('trouble', { pressOn })
+}
+// Where the player tapped: a road march is measured towards it, even when it stops short.
+let moveTarget = null
 async function chooseDestination(point) {
   destination.value = point
+  moveTarget = point
   const request = ++previewRequest
   previewLoading.value = true
   preview.value = null
@@ -719,14 +917,17 @@ async function chooseDestination(point) {
     const result = await api(`${API}/${encodeURIComponent(code.value)}/movement-preview`, { method: 'POST', body: JSON.stringify(point) })
     if (request !== previewRequest) return
     preview.value = result
-    if (!result.error) destination.value = { x: result.x, y: result.y }
+    const ways = result.ways || []
+    chosenWay.value = pickWay(ways)
+    if (chosenWay.value) destination.value = { x: chosenWay.value.x, y: chosenWay.value.y }
+    else if (!result.error) destination.value = { x: result.x, y: result.y }
   } catch (problem) {
     if (request === previewRequest) error.value = problem.message
   } finally {
     if (request === previewRequest) previewLoading.value = false
   }
 }
-const previewOk = computed(() => preview.value && !preview.value.error && preview.value.remaining >= -0.0001)
+const previewOk = computed(() => preview.value && !preview.value.error && moveCost.value.remaining >= -0.0001)
 const destinationName = computed(() => {
   if (!destination.value) return ''
   const castle = castles.value.find(item => same(item.x, item.y, destination.value.x, destination.value.y))
@@ -737,13 +938,25 @@ const destinationName = computed(() => {
 const modeLabel = { land: 'March', sail: 'Sail', fly: 'Fly' }
 function confirmMove() {
   if (!destination.value) return
-  return act('move', { x: destination.value.x, y: destination.value.y })
+  const way = chosenWay.value?.way || 'wilds'
+  const to = way === 'wilds' || !moveTarget ? destination.value : moveTarget
+  return act('move', { x: to.x, y: to.y, way })
 }
 
 // ------------------------------------------------------------------ battle, fate and the guide
 function playBattle(log) {
   battleShown.value = log
   battlePhase.value = 'rolling'
+  // The camera dives to the battlefield: where the attacker now stands, or the castle attacked.
+  const attacker = houses.value.find(house => house.id === log.attackerId)
+  const castle = castles.value.find(item => item.name === log.defender)
+  const spot = attacker && attacker.x !== null ? attacker : castle
+  if (following.value && spot && mapWorld.value && !reducedMotion) {
+    savedCamera = savedCamera || { zoom: mapZoom.value, pan: { ...mapPan.value } }
+    focusOn(spot.x, spot.y, Math.min(openingZoom() * 1.5, 3))
+  }
+  playSound('drums')
+  window.setTimeout(() => { if (battleShown.value?.id === log.id) playSound('dice') }, 350)
   const roll = () => ({
     attacker: log.attackerDice.map(() => 1 + Math.floor(Math.random() * 6)),
     defender: log.defenderDice.map(() => 1 + Math.floor(Math.random() * 6)),
@@ -757,8 +970,47 @@ function playBattle(log) {
       window.clearInterval(timer)
       battleFaces.value = { attacker: log.attackerDice, defender: log.defenderDice }
       battlePhase.value = 'done'
+      playSound(log.captured ? 'horn' : 'clash')
+      if (log.attackerFell || log.defenderFell) window.setTimeout(() => playSound('doom'), 500)
+      // Other houses' battles close by themselves, so a watching screen keeps up with the turns.
+      const mine = own.value && (log.attackerId === own.value.id || log.defenderId === own.value.id)
+      if (!mine) window.setTimeout(() => { if (battleShown.value?.id === log.id) closeBattle() }, 3500)
     }
   }, 90)
+}
+function closeBattle() {
+  battleShown.value = null
+  const house = active.value
+  if (following.value && savedCamera && house && house.x !== null && house.x !== undefined) {
+    // Back out to whoever's turn it is now.
+    focusOn(house.x, house.y, openingZoom())
+  } else if (savedCamera && mapWorld.value) {
+    cameraMoving.value = true
+    mapZoom.value = savedCamera.zoom
+    mapPan.value = clampPan(savedCamera.pan, savedCamera.zoom)
+  }
+  savedCamera = null
+  window.setTimeout(() => { cameraMoving.value = false }, 950)
+}
+// Your turn: a chime (and a buzz on phones). The Long Night and the end get their own sounds.
+watch(isMyTurn, (mine, was) => {
+  if (!mine || was !== false) return
+  playSound('chime')
+  if (window.innerWidth <= 760) { try { navigator.vibrate?.(60) } catch { /* not allowed */ } }
+})
+watch(longNightShown, shown => { if (shown) playSound('eye') })
+watch(over, (ended, was) => {
+  if (!ended || was !== false || !own.value) return
+  playSound((game.value.winners || []).includes(own.value.id) ? 'victory' : 'doom')
+})
+/** How a held castle is growing: a levy every 2 of its holder's turns, more gold once settled. */
+function holdingNote(castle) {
+  if (!castle || castle.owner === 'neutral' || isDead(castle.owner)) return ''
+  const held = castle.heldTurns || 0
+  const parts = [`Held ${plural(held, 'turn')}`]
+  parts.push(castle.units >= castle.musterCap ? `garrison full (${castle.musterCap})` : `levy in ${plural(2 - (held % 2), 'turn')}`)
+  parts.push(held >= 3 ? '+1 gold' : `+1 gold in ${plural(3 - held, 'turn')}`)
+  return parts.join(' · ')
 }
 function battleSummary(log) {
   if (log.captured) return `${log.defender} was captured.`
@@ -773,7 +1025,7 @@ const GUIDE = [
   { icon: 'castle', title: 'Hold the whole map',
     text: 'Win by holding every castle on the map, alone or with your coalition. Being the last side standing wins too.' },
   { icon: 'march', title: 'Your turn',
-    text: 'Tap the map to march. Fight whatever stands where you end up. Raise troops in your own castles with gold. Then end your turn.' },
+    text: 'Tap the map to march, through the wilds or along a road or river. Fight whatever stands where you end up. Raise troops in your own castles with gold. Then end your turn.' },
   { icon: 'pact', title: 'Join forces',
     text: "Open Houses to invite other houses. Partners can't attack each other, see each other's armies, defend together and win together. You can leave, but you'll be an oathbreaker for 3 rounds." },
   { icon: 'snow', title: 'The Long Night',
@@ -817,6 +1069,7 @@ function backToMenu() {
 onMounted(async () => {
   savedSeats.value = readSaved()
   window.addEventListener('resize', onResize)
+  window.addEventListener('pointerdown', unlockAudio)
   void loadTiles()
   const params = new URLSearchParams(window.location.search)
   const urlCode = params.get('thrones')
@@ -831,6 +1084,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   stopPolling()
   window.removeEventListener('resize', onResize)
+  window.removeEventListener('pointerdown', unlockAudio)
+  window.clearTimeout(cameraTimer)
 })
 </script>
 
@@ -851,6 +1106,9 @@ onBeforeUnmount(() => {
           : view === 'game' ? (over ? 'THE GAME IS OVER' : isMyTurn ? 'YOUR TURN' : `${(active?.name || '').toUpperCase()}'S TURN`) : 'WESTEROS & ESSOS' }}
       </div>
       <div class="topbar-actions">
+        <button class="ghost-button sound-button" type="button" :aria-pressed="soundOn"
+          :aria-label="soundOn ? 'Mute sound effects' : 'Turn on sound effects'" :title="soundOn ? 'Sound effects on' : 'Sound effects off'"
+          @click="toggleSound">{{ soundOn ? '🔊' : '🔇' }}</button>
         <button v-if="game" class="ghost-button" type="button" @click="view === 'game' ? openGuide() : (rulesOpen = true)">How to play</button>
         <button class="ghost-button exit-button" type="button" @click="emit('exit')">All campaigns</button>
       </div>
@@ -896,6 +1154,7 @@ onBeforeUnmount(() => {
         <ul>
           <li>Collect gold: 1 for each castle, 2 for your own seat, 3 for King's Landing (Northern castles give 1 less in Winter).</li>
           <li>Move once, then fight once. You can't move after fighting. Raise troops (2 gold each, 2 a turn) in a castle you hold.</li>
+          <li><b>Holdings grow:</b> every second turn you hold a castle, its garrison musters a levy (up to 5 at great seats and King's Landing, 4 at seats and cities, 3 elsewhere). Held three turns in a row, it pays 1 more gold. Losing it starts the count again.</li>
         </ul>
         <h3>Movement</h3>
         <ul>
@@ -904,10 +1163,18 @@ onBeforeUnmount(() => {
           <li>The Wall can only be crossed through a castle on it that you or a partner hold, until the Dead breach it.</li>
           <li>Ending in mountains or volcanic ground hides your army; forest hides it half the time.</li>
         </ul>
+        <h3>Roads and rivers</h3>
+        <ul>
+          <li>When you pick a destination, a road or river is offered if it covers at least half the trip and gets you there sooner than the wilds. On one you go 20 miles a point. A road can carry you around a bay the wilds can't cross.</li>
+          <li>Under the snow, roads and rivers slow to the snow pace (8 miles a point), except for the Starks. The Dead and armies with dragons don't use them. No road crosses the Wall or the sea.</li>
+          <li>Marching on one leaves your army in sight of everyone until your next turn. If your points run out, you stop partway.</li>
+          <li><b>Trouble on the road:</b> each road or river march has a 1 in 6 chance of trouble partway, different for every leader. Press on and pay its price (3 fewer points next turn, 1 fewer die in your next battle, or 1 unit but never your last), or stop where you are at no cost.</li>
+        </ul>
         <h3>Battle</h3>
         <ul>
           <li>Each side rolls a die per unit (a lone leader or empty walls roll one); dragons add 2 dice each. Higher total wins; ties go to the defender. The loser loses a unit.</li>
           <li>A castle whose garrison is gone falls when you beat its walls once more. Partners standing together defend together.</li>
+          <li><b>Tactics:</b> before you attack, pick how. <b>Assault</b>: no change. <b>Charge</b>: +1 on every die, but a failed charge costs 1 more unit (never your last); armies only, as walls break charges. <b>Flank</b>: with an ally's army close by, the defender rolls 1 die fewer. <b>Probe</b>: −1 on every die, but a failed probe costs nothing.</li>
           <li><b>Valar morghulis:</b> an army with no units that loses again falls, and the next heir rises at the house's seat. With no heirs or castles left, the house is out.</li>
         </ul>
         <h3>Coalitions</h3>
@@ -953,9 +1220,9 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- battle -->
-    <div v-if="battleShown" class="backdrop light" @click.self="battlePhase === 'done' && (battleShown = null)">
+    <div v-if="battleShown" class="backdrop light" @click.self="battlePhase === 'done' && closeBattle()">
       <section class="battle-card" role="dialog" aria-label="Battle">
-        <p class="eyebrow">BATTLE · ROUND {{ battleShown.round }}</p>
+        <p class="eyebrow">BATTLE · ROUND {{ battleShown.round }}{{ battleShown.tactic ? ` · ${battleShown.tactic.toUpperCase()}` : '' }}</p>
         <div class="battle-sides">
           <div>
             <strong>{{ battleShown.attacker }}</strong><small>attacking{{ battleShown.attackerModifier ? ` · ${battleShown.attackerModifier > 0 ? '+' : ''}${battleShown.attackerModifier} per die` : '' }}</small>
@@ -970,7 +1237,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <p class="battle-result" aria-live="polite">{{ battlePhase === 'done' ? battleSummary(battleShown) : 'Rolling…' }}</p>
-        <button v-if="battlePhase === 'done'" class="action-button" type="button" @click="battleShown = null">Close</button>
+        <button v-if="battlePhase === 'done'" class="action-button" type="button" @click="closeBattle">Close</button>
       </section>
     </div>
 
@@ -1007,7 +1274,7 @@ onBeforeUnmount(() => {
         <input id="host-name" v-model="hostName" maxlength="30" placeholder="Host name" />
         <label for="map-miles">MAP WIDTH · {{ mapWidthMiles.toLocaleString() }} MILES</label>
         <input id="map-miles" v-model.number="mapWidthMiles" type="range" min="1000" max="6000" step="250" />
-        <p class="hint">Wider maps make journeys longer. 2,500 miles puts Winterfell about three turns from King's Landing.</p>
+        <p class="hint">Wider maps spread the castles out and make journeys longer. 2,250 miles puts Winterfell four to five turns from King's Landing.</p>
         <label>TABLE TALK</label>
         <div class="chat-mode" role="radiogroup" aria-label="Table talk">
           <button v-for="option in CHAT_MODES" :key="option.id" type="button" role="radio" :aria-checked="chatMode === option.id"
@@ -1087,9 +1354,15 @@ onBeforeUnmount(() => {
     <!-- the game -->
     <section v-else-if="view === 'game' && game" class="play">
       <div class="statusbar">
-        <span class="chip season" :class="game.season.toLowerCase()">
-          Round {{ game.round }} · {{ game.season }}<small v-if="!game.longNight"> · the Long Night in {{ plural(winterIn, 'round') }}</small>
-        </span>
+        <button type="button" class="chip season" :class="game.season.toLowerCase()" :aria-expanded="seasonOpen"
+          title="What does this season do?" @click="seasonOpen = !seasonOpen">
+          Round {{ game.round }} · {{ game.season }}<small v-if="!game.longNight"> · the Long Night in {{ plural(winterIn, 'round') }}</small> <b class="chip-help">?</b>
+        </button>
+        <div v-if="seasonOpen" class="season-card" :class="game.season.toLowerCase()" role="dialog" aria-label="What the season does">
+          <p class="eyebrow">{{ game.season.toUpperCase() }} · ROUND {{ game.round }}</p>
+          <ul><li v-for="line in seasonEffects" :key="line">{{ line }}</li></ul>
+          <button type="button" class="ghost-button" @click="seasonOpen = false">Got it</button>
+        </div>
         <div class="goal" :title="`Win by holding all ${totalCastles} castles`">
           <span class="goal-label">{{ goalLabel }}</span>
           <span class="goal-bar" aria-hidden="true">
@@ -1109,22 +1382,37 @@ onBeforeUnmount(() => {
         <section class="map-panel">
           <div ref="mapStage" class="map-stage" :class="{ moving: canMove }" @pointerdown="onPointerDown" @pointermove="onPointerMove"
             @pointerup="onPointerUp" @pointercancel="onPointerUp" @wheel.prevent="onWheel" @click="onMapClick">
-            <div ref="mapWorld" class="map-world" :class="{ gesturing }" :style="worldStyle">
-              <img src="/map-assets/westeros/map.webp" alt="Map of Westeros and Essos" draggable="false" />
+            <div ref="mapWorld" class="map-world" :class="{ gesturing, 'camera-move': cameraMoving }" :style="worldStyle">
+              <img :src="MAP_IMAGE" alt="Map of Westeros and Essos" draggable="false" />
               <img v-for="tile in hdTiles" :key="tile.key" class="hd-tile" :src="tile.src" :style="tile.style" alt="" draggable="false" decoding="async" />
-              <div v-if="game.snowLine > 17" class="snow-veil" :style="{ height: pct(game.snowLine) }" aria-hidden="true"></div>
-              <div v-if="game.snowLine > 17" class="snow-edge" :style="{ top: pct(game.snowLine) }" aria-hidden="true"></div>
+              <div v-if="game.snowLine > 15.5" class="snow-veil" :style="{ height: pct(game.snowLine) }" aria-hidden="true"></div>
+              <div v-if="game.snowLine > 15.5" class="snow-edge" :style="{ top: pct(game.snowLine) }" aria-hidden="true"></div>
+              <svg v-if="moveWays.length && destination" class="move-ways" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <g v-for="way in [...moveWays].sort((a, b) => (a.way === chosenWay?.way) - (b.way === chosenWay?.way))" :key="way.way"
+                  :class="[`way-${way.way}`, { chosen: way.way === chosenWay?.way }]">
+                  <template v-if="way.way !== 'wilds' && !way.complete && way.wholePath && way.way === chosenWay?.way">
+                    <polyline class="way-rest-edge" :points="svgPoints(way.wholePath)" />
+                    <polyline class="way-rest" :points="svgPoints(way.wholePath)" />
+                  </template>
+                  <polyline class="way-edge" :points="svgPoints(wayTrack(way))" />
+                  <polyline class="way-line" :points="svgPoints(wayTrack(way))" />
+                </g>
+              </svg>
+              <svg v-if="travelTrails.length" class="travel-trails" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <g v-for="trail in travelTrails" :key="`${trail.id}:${trail.start}`" :opacity="trail.opacity" :style="{ '--trail': trail.color }">
+                  <polyline class="trail-ghost" :points="svgPoints(trail.path)" />
+                  <polyline class="trail-path" :points="svgPoints(trail.head.trail)" />
+                </g>
+              </svg>
               <span v-for="place in labels" :key="place.name" class="place-label" :class="place.kind"
                 :style="{ left: pct(place.x), top: pct(place.y) }">{{ place.name }}</span>
-              <span v-for="marker in markers" :key="marker.key" class="marker" :class="[marker.kind, { selected: selectedMarker === marker.key,
+              <span v-for="marker in markers" :key="marker.key" class="marker" :class="[marker.kind, { selected: selectedMarker === marker.key, travelling: marker.travelling,
                 active: marker.kind === 'house' && marker.house.id === game.activeHouse, mine: marker.kind === 'house' && marker.house.id === game.ownHouseId }]"
                 :style="marker.style">
-                <button v-if="marker.kind === 'house'" type="button" class="army-token" :class="{ ally: allied(own?.id, marker.house.id) }"
+                <button v-if="marker.kind === 'house'" type="button" class="army-token" :class="{ ally: allied(own?.id, marker.house.id), dragons: marker.house.dragons?.length }"
                   :style="houseStyle(marker.house.id)" :aria-label="`${marker.house.leader} of ${marker.house.name}`" @click.stop="onMarkerClick(marker)">
-                  <img v-if="hasPortrait(marker.house.leader)" :src="`/portraits/thrones/${portraitSlug(marker.house.leader)}.png`" alt="" @error="portraitMissing(marker.house.leader)" />
+                  <img v-if="hasPortrait(marker.house.leader)" :src="`/portraits/thrones/${portraitSlug(marker.house.leader)}.webp`" alt="" @error="portraitMissing(marker.house.leader)" />
                   <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path :d="sigil(marker.house.id)" /></svg>
-                  <b class="unit-badge">{{ marker.house.units }}</b>
-                  <i v-if="marker.house.dragons?.length" class="dragon-badge" :title="marker.house.dragons.join(', ')">{{ marker.house.dragons.length }} dragon{{ marker.house.dragons.length === 1 ? '' : 's' }}</i>
                 </button>
                 <button v-else type="button" class="castle-token"
                   :class="{ great: marker.castle.great, capital: marker.castle.kind === 'capital', minor: minorCastle(marker.castle),
@@ -1132,8 +1420,11 @@ onBeforeUnmount(() => {
                   :style="{ '--house': houseColor(marker.castle.owner) }"
                   :aria-label="`${marker.castle.name}, held by ${houseName(marker.castle.owner)}, garrison ${marker.castle.units}`"
                   @click.stop="onMarkerClick(marker)">
-                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 19V8h3V5h2.5v3h2V3h1v5h2V5H15v3h3v11h-6v-4a2 2 0 0 0-4 0v4z" /></svg>
-                  <b class="garrison">{{ marker.castle.units }}</b>
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path class="keep" d="M2 19V8h3V5h2.5v3h2V3h1v5h2V5H15v3h3v11h-6v-4a2 2 0 0 0-4 0v4z" /></svg>
+                  <span v-if="!minorCastle(marker.castle)" class="garrison-pips" aria-hidden="true">
+                    <i v-for="pip in Math.min(6, Math.max(marker.castle.initialUnits, marker.castle.units))" :key="pip"
+                      :class="{ lost: pip > marker.castle.units }"></i>
+                  </span>
                 </button>
                 <div v-if="selectedMarker === marker.key" class="marker-info" @click.stop>
                   <template v-if="marker.kind === 'house'">
@@ -1145,19 +1436,26 @@ onBeforeUnmount(() => {
                     <strong>{{ marker.castle.name }}</strong>
                     <span>{{ marker.castle.region }}{{ marker.castle.great ? ' · great seat' : '' }}{{ marker.castle.port ? ' · port' : '' }}</span>
                     <span>Held by {{ houseName(marker.castle.owner) }} · garrison {{ marker.castle.units }}</span>
+                    <span v-if="holdingNote(marker.castle)" class="holding">{{ holdingNote(marker.castle) }}</span>
                   </template>
                   <button v-for="target in attackTargets.filter(t => t.id === (marker.kind === 'house' ? marker.house.id : marker.castle.id))"
-                    :key="target.id" type="button" class="gold-button small" @click="act('attack', { targetId: target.id })">Attack · {{ target.odds }}% to win</button>
+                    :key="target.id" type="button" class="gold-button small" @click="attackWith(target)">{{ target.tactic === 'assault' ? 'Attack' : tactics[target.tactic] }} · {{ target.odds }}% to win</button>
                 </div>
               </span>
               <span v-if="destination" class="destination" :class="{ bad: preview && (preview.error || preview.remaining < 0) }"
                 :style="{ left: pct(destination.x), top: pct(destination.y) }"></span>
-              <div v-if="destination" class="move-bubble" :class="{ below: destination.y < 40 }"
+              <div v-if="destination" class="move-bubble" :class="{ below: destination.y < 40, 'edge-left': destination.x < 15, 'edge-right': destination.x > 85 }"
                 :style="{ left: pct(destination.x), top: pct(destination.y) }" @click.stop>
                 <template v-if="preview && !preview.error">
                   <strong>{{ modeLabel[preview.mode] || 'March' }}{{ destinationName ? ` to ${destinationName}` : ' here' }}</strong>
-                  <span :class="{ 'bad-text': preview.remaining < 0 }">{{ preview.movementPoints.toFixed(1) }} of {{ own.movementRemaining.toFixed(1) }} points · {{ preview.miles.toFixed(0) }} miles</span>
-                  <span v-if="preview.remaining < 0" class="bad-text">Too far for this turn.</span>
+                  <div v-if="moveWays.length > 1" class="way-picker" role="group" aria-label="How to travel">
+                    <button v-for="way in moveWays" :key="way.way" type="button" :class="`way-${way.way}`"
+                      :aria-pressed="way.way === chosenWay?.way" @click="chooseWay(way)">
+                      <b>{{ way.name }}</b><span>{{ wayNote(way) }}</span>
+                    </button>
+                  </div>
+                  <span :class="{ 'bad-text': moveCost.remaining < 0 }">{{ moveCost.movementPoints.toFixed(1) }} of {{ own.movementRemaining.toFixed(1) }} points · {{ moveCost.miles.toFixed(0) }} miles</span>
+                  <span v-if="moveCost.remaining < 0" class="bad-text">Too far for this turn.</span>
                   <div class="bubble-buttons">
                     <button class="gold-button small" type="button" :disabled="busy || !previewOk" @click="confirmMove">{{ modeLabel[preview.mode] || 'March' }}</button>
                     <button class="action-button small" type="button" @click="cancelMove">Cancel</button>
@@ -1182,6 +1480,8 @@ onBeforeUnmount(() => {
               <button type="button" aria-label="Zoom out" :disabled="mapZoom <= MIN_ZOOM" @click="zoomBy(1 / 1.5)">−</button>
               <button type="button" @click="resetView">Whole map</button>
               <button v-if="own && own.x !== null" type="button" aria-label="Find my army" title="Find my army" @click="centerOnOwn">◎</button>
+              <button type="button" class="follow-toggle" :aria-pressed="following" :title="following ? 'Following each turn: tap to stop' : 'Follow each turn'"
+                @click="toggleFollow">{{ following ? 'Following' : 'Follow turns' }}</button>
             </div>
           </div>
         </section>
@@ -1189,7 +1489,7 @@ onBeforeUnmount(() => {
         <aside class="turn-card">
           <template v-if="own">
             <header class="tc-head" :style="houseStyle(own.id)">
-              <img v-if="hasPortrait(own.leader)" class="portrait" :src="`/portraits/thrones/${portraitSlug(own.leader)}.png`" :alt="own.leader" @error="portraitMissing(own.leader)" />
+              <img v-if="hasPortrait(own.leader)" class="portrait" :src="`/portraits/thrones/${portraitSlug(own.leader)}.webp`" :alt="own.leader" @error="portraitMissing(own.leader)" />
               <svg v-else class="sigil big" viewBox="0 0 24 24" aria-hidden="true"><path :d="sigil(own.id)" /></svg>
               <div>
                 <h1>{{ own.leader }}</h1>
@@ -1203,6 +1503,7 @@ onBeforeUnmount(() => {
             </header>
 
             <p v-if="!own.alive" class="waiting">Your house has fallen. You can keep watching the realm.</p>
+            <TroubleCard v-else-if="ownTrouble" :trouble="ownTrouble" :busy="busy" @answer="answerTrouble" />
             <template v-else-if="isMyTurn">
               <ol class="steps">
                 <li v-for="item in steps" :key="item.id" :class="{ done: item.done, now: step === item.id }">{{ item.label }}</li>
@@ -1210,13 +1511,21 @@ onBeforeUnmount(() => {
               <p class="step-hint">{{ stepHint }}</p>
 
               <div v-if="destination && preview && !preview.error" class="move-box">
-                <span>{{ modeLabel[preview.mode] || 'March' }}{{ destinationName ? ` to ${destinationName}` : '' }} · {{ preview.movementPoints.toFixed(1) }} of {{ own.movementRemaining.toFixed(1) }} points</span>
+                <div v-if="moveWays.length > 1" class="way-picker" role="group" aria-label="How to travel">
+                  <button v-for="way in moveWays" :key="way.way" type="button" :class="`way-${way.way}`"
+                    :aria-pressed="way.way === chosenWay?.way" @click="chooseWay(way)">
+                    <b>{{ way.name }}</b><span>{{ wayNote(way) }}</span>
+                  </button>
+                </div>
+                <span>{{ chosenWay && chosenWay.way !== 'wilds' ? chosenWay.name : modeLabel[preview.mode] || 'March' }}{{ destinationName ? ` to ${destinationName}` : '' }} · {{ moveCost.movementPoints.toFixed(1) }} of {{ own.movementRemaining.toFixed(1) }} points</span>
                 <button class="gold-button" type="button" :disabled="busy || !previewOk" @click="confirmMove">{{ modeLabel[preview.mode] || 'March' }}</button>
               </div>
 
+              <TacticPicker v-if="attackTargets.length" v-model="tactic" :against-walls="attackTargets.every(target => target.kind === 'castle')"
+                :ally-near="allyNear" />
               <button v-for="target in attackTargets" :key="target.id" class="battle-button" type="button" :disabled="busy"
-                @click="act('attack', { targetId: target.id })">
-                <strong>Attack {{ target.label }}</strong>
+                @click="attackWith(target)">
+                <strong>{{ target.tactic === 'assault' ? 'Attack' : tactics[target.tactic] }} {{ target.label }}</strong>
                 <span>Your {{ dice(own) }} dice against {{ target.dice }} · about {{ target.odds }}% to win</span>
               </button>
 
@@ -1353,7 +1662,7 @@ h1, h2 { font-family: 'Cinzel', 'Barlow Condensed', serif; font-weight: 600; col
 
 /* welcome */
 .welcome { flex: 1; min-height: 0; display: grid; place-items: safe center; padding: 22px 16px; overflow-y: auto;
-  background: linear-gradient(#0f0e11bb, #0f0e11e6), url('/map-assets/westeros/map.webp') center / cover; }
+  background: linear-gradient(#0f0e11bb, #0f0e11e6), url("/map-assets/westeros/map.webp?v=2") center / cover; }
 .welcome-card { width: min(100%, 520px); padding: 30px clamp(20px, 6vw, 64px) 24px; border: 1px solid #8c6b33; border-radius: 16px; background: #17151ae8; box-shadow: 0 24px 70px #000a; text-align: center; }
 .welcome-card h1 { margin: 6px 0; font-size: 34px; }
 .crown { width: 46px; fill: var(--gold); }
@@ -1373,7 +1682,7 @@ h1, h2 { font-family: 'Cinzel', 'Barlow Condensed', serif; font-weight: 600; col
 
 /* lobby */
 .lobby { flex: 1; min-height: 0; overflow-y: auto; padding: 20px clamp(14px, 4vw, 48px) 28px; text-align: center;
-  background: linear-gradient(#0f0e11c4, #0f0e11ee), url('/map-assets/westeros/map.webp') center / cover; }
+  background: linear-gradient(#0f0e11c4, #0f0e11ee), url("/map-assets/westeros/map.webp?v=2") center / cover; }
 .lobby-head h1 { margin: 6px 0; font-size: 30px; }
 .lobby-head h1.code { font: 700 46px 'Barlow Condensed', sans-serif; letter-spacing: 10px; color: #f6dea0; }
 .house-grid { max-width: 980px; margin: 18px auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
@@ -1405,6 +1714,15 @@ h1, h2 { font-family: 'Cinzel', 'Barlow Condensed', serif; font-weight: 600; col
 .chip.winter { border-color: #4b7083; color: var(--ice); }
 .chip.autumn { border-color: #7a5229; color: #e8b277; }
 .chip.gold { border-color: #6b5631; color: #f2d58b; }
+button.chip.season { background: none; cursor: pointer; font-family: inherit; }
+button.chip.season:hover { border-color: #8a7b5c; }
+.chip-help { display: inline-grid; place-items: center; width: 15px; height: 15px; margin-left: 3px; border-radius: 50%; background: #3a3530; color: #f2d58b; font-size: 10px; }
+.season-card { position: absolute; z-index: 40; top: 44px; left: 14px; width: min(380px, calc(100% - 28px)); padding: 14px 16px; border: 1px solid #3a3530;
+  border-radius: 10px; background: #161319f2; box-shadow: 0 12px 40px #000a; color: #e3d6b6; font-size: 13px; line-height: 1.45; }
+.season-card.winter { border-color: #4b7083; }
+.season-card.autumn { border-color: #7a5229; }
+.season-card ul { margin: 6px 0 12px; padding-left: 18px; }
+.season-card li + li { margin-top: 6px; }
 .goal { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; }
 .goal-label { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .goal-bar { position: relative; flex: 1; min-width: 60px; height: 10px; overflow: hidden; border-radius: 5px; background: #2a2620; box-shadow: inset 0 0 0 1px #3a3530; }
@@ -1416,10 +1734,15 @@ h1, h2 { font-family: 'Cinzel', 'Barlow Condensed', serif; font-weight: 600; col
 .goal-dead { color: var(--ice); font-size: 11px; white-space: nowrap; }
 .play-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 320px; }
 .map-panel { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: #10161a; }
-.map-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; display: grid; place-items: center; touch-action: none; user-select: none; background: #123447; }
+.map-stage { position: relative; flex: 1; min-height: 0; overflow: clip; display: grid; place-items: center; touch-action: none; user-select: none; background: #123447; }
 .map-stage.moving { cursor: crosshair; }
-.map-world { position: relative; width: min(100%, calc((100dvh - 140px) * 2)); aspect-ratio: 1774 / 887; transform-origin: center; }
+/* will-change off: the map editor's .map-world in style.css sets it, which blurs the map and labels when zoomed. */
+.map-world { position: relative; width: min(100%, calc(100dvh - 140px)); aspect-ratio: 1; transform-origin: center; will-change: auto; }
 .map-world.gesturing { will-change: transform; }
+.map-world.camera-move { transition: transform .9s cubic-bezier(.2,.7,.2,1); }
+.map-world.camera-move.gesturing { transition: none; }
+.sound-button { min-width: 38px; padding-inline: 8px; }
+.sound-button[aria-pressed="false"] { opacity: .65; }
 .map-world > img { display: block; width: 100%; height: 100%; pointer-events: none; user-select: none; }
 .map-world > img.hd-tile { position: absolute; max-width: none; }
 .snow-veil { position: absolute; left: 0; right: 0; top: 0; pointer-events: none;
@@ -1427,7 +1750,7 @@ h1, h2 { font-family: 'Cinzel', 'Barlow Condensed', serif; font-weight: 600; col
 /* The snow line: a 2-px strip that shrinks as the map zooms in, so it stays 2 px on screen. */
 .snow-edge { position: absolute; left: 0; right: 0; height: 2px; pointer-events: none; transform-origin: 0 0;
   transform: scaleY(var(--marker-scale, 1)); background: repeating-linear-gradient(90deg, #e4f6ffcc 0 6px, transparent 6px 12px); }
-.place-label { position: absolute; z-index: 1; transform: translate(-50%, calc(-50% + 22px)) scale(var(--marker-scale, 1)); padding: 1px 4px; border-radius: 3px;
+.place-label { position: absolute; z-index: 1; transform: translate(-50%, calc(-50% + 31px * var(--marker-scale, 1))) scale(var(--marker-scale, 1)); padding: 1px 4px; border-radius: 3px;
   background: #0f0e11b0; color: #f4ead0; font: 600 10px 'DM Sans', sans-serif; white-space: nowrap; pointer-events: none; }
 .place-label.capital { color: #ffe08a; font: 700 12px 'Cinzel', serif; }
 .place-label.seat { color: #fff2cf; font-weight: 700; }
@@ -1437,33 +1760,83 @@ h1, h2 { font-family: 'Cinzel', 'Barlow Condensed', serif; font-weight: 600; col
 .marker.mine { z-index: 4; }
 .marker.selected { z-index: 8; }
 .marker > button { position: absolute; left: 0; top: 0; transform: translate(-50%, -50%); padding: 0; border: 0; cursor: pointer; }
-.castle-token { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; background: #1a1714e0; box-shadow: 0 0 0 2px var(--house), 0 2px 6px #000a; }
-.castle-token svg { width: 17px; fill: var(--house); }
-.castle-token.great { width: 30px; height: 30px; box-shadow: 0 0 0 3px var(--house), 0 0 0 4px #d8b35f, 0 2px 6px #000a; }
-.castle-token.capital { width: 34px; height: 34px; }
-.castle-token.ours { box-shadow: 0 0 0 2px var(--house), 0 0 0 5px #f2d58b, 0 0 14px #f2d58b88; }
-.castle-token.dead { box-shadow: 0 0 0 2px #8fd3ee, 0 0 14px #8fd3eeaa; }
-.castle-token.minor { width: 13px; height: 13px; border-radius: 4px; background: var(--house); box-shadow: 0 0 0 2px #1a1714, 0 1px 4px #000a; }
-.castle-token.minor.ours { box-shadow: 0 0 0 2px #f2d58b, 0 1px 4px #000a; }
-.castle-token.minor svg, .castle-token.minor .garrison { display: none; }
-.castle-token .garrison { position: absolute; right: -7px; bottom: -7px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px; background: #0f0e11; color: #f3e6c4; font: 700 9px/15px 'DM Sans', sans-serif; box-shadow: 0 0 0 1px var(--house); }
-.army-token { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; background: var(--house); box-shadow: 0 0 0 2px #f3e6c4, 0 3px 8px #000c; overflow: visible; }
-.army-token img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
-.army-token svg { width: 24px; height: 24px; fill: none; stroke: var(--house-ink); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.army-token.ally { box-shadow: 0 0 0 2px #f2d58b, 0 0 12px #f2d58b88, 0 3px 8px #000c; }
-.marker.active .army-token { box-shadow: 0 0 0 2px #f3e6c4, 0 0 0 5px #f2cd6c, 0 3px 8px #000c; animation: pulse 1.6s ease-in-out infinite; }
-.marker.mine .army-token { box-shadow: 0 0 0 3px #ffe7a0, 0 3px 8px #000c; }
-@keyframes pulse { 50% { transform: translate(-50%, -50%) scale(1.08); } }
-.unit-badge { position: absolute; right: -6px; bottom: -6px; min-width: 17px; height: 17px; padding: 0 3px; border-radius: 9px; background: #0f0e11; color: #fff; font: 700 10px/17px 'DM Sans', sans-serif; }
-.dragon-badge { position: absolute; left: 50%; top: -18px; transform: translateX(-50%); white-space: nowrap; font-style: normal; font-size: 9px; background: #2b1a1dee; border: 1px solid #e0473a; border-radius: 8px; padding: 0 5px; color: #ffb4a0; }
-.marker-info { position: absolute; left: 22px; top: -10px; width: 220px; display: grid; gap: 4px; padding: 10px; border: 1px solid #6b5631; border-radius: 9px; background: #17151af2; box-shadow: 0 10px 30px #000b; font-size: 11px; color: #d8ceb6; }
-.marker-info strong { font: 600 14px 'Cinzel', serif; color: #f4e9cc; }
+/* Castles look like War of the Ring's strongholds: a small keep in the holder's colour, garrison dots below. */
+.castle-token { position: relative; width: 18px; height: 18px; display: grid; place-items: center; padding: 0; border: 0; background: transparent;
+  filter: drop-shadow(0 1px 3px rgba(0,0,0,.9)); cursor: pointer; }
+.castle-token svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.castle-token .keep { fill: var(--house); stroke: #f4e2b0; stroke-width: 1.4; stroke-linejoin: round; }
+.castle-token.great { width: 22px; height: 22px; }
+.castle-token.capital { width: 25px; height: 25px; }
+.castle-token.great .keep { stroke: #f2cd6c; stroke-width: 1.7; }
+.castle-token.ours { filter: drop-shadow(0 1px 3px rgba(0,0,0,.9)) drop-shadow(0 0 5px #f2d58bcc); }
+.castle-token.dead .keep { stroke: #bfe8f7; }
+.castle-token.dead { filter: drop-shadow(0 1px 3px rgba(0,0,0,.9)) drop-shadow(0 0 5px #8fd3eecc); }
+.castle-token.minor { width: 11px; height: 11px; }
+.castle-token.minor .keep { stroke-width: 2; }
+.castle-token .garrison-pips { position: absolute; top: 100%; left: 50%; display: flex; gap: 2px; margin-top: 1px; transform: translateX(-50%); pointer-events: none; }
+.castle-token .garrison-pips i { width: 4px; height: 4px; border-radius: 50%; background: #f4e2b0; box-shadow: 0 0 0 1px #000a; }
+.castle-token .garrison-pips i.lost { background: transparent; box-shadow: inset 0 0 0 1px #f4e2b0, 0 0 0 1px #0006; }
+/* Leaders look and act like War of the Ring's: a round portrait with a gold rim, in the house's colour. */
+.marker.travelling { z-index: 5; }
+.army-token { width: 30px; height: 30px; display: grid; place-items: center; overflow: hidden; border: 2px solid #d9b26a !important; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--house) 75%, #fff), var(--house) 70%);
+  box-shadow: 0 0 0 1px rgba(0,0,0,.75), 0 3px 10px rgba(0,0,0,.7); }
+.army-token img { width: 100%; height: 100%; object-fit: cover; }
+.army-token svg { width: 18px; height: 18px; fill: none; stroke: var(--house-ink); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.army-token.dragons { box-shadow: 0 0 0 1px rgba(0,0,0,.75), 0 0 0 3px #c8392bcc, 0 0 14px #e0473a99; }
+.army-token.ally { box-shadow: 0 0 0 1px rgba(0,0,0,.75), 0 0 10px rgba(244,220,156,.4), 0 3px 10px rgba(0,0,0,.7); }
+.marker.active .army-token { outline: 2px solid #f4dc9c; outline-offset: 3px; box-shadow: 0 0 0 1px rgba(0,0,0,.75), 0 0 22px rgba(244,220,156,.55); }
+.marker.mine .army-token { box-shadow: 0 0 0 5px rgba(244,220,156,.28), 0 0 18px rgba(244,220,156,.35), 0 3px 10px rgba(0,0,0,.7); }
+.marker-info { position: absolute; top: 19px; left: 0; z-index: 1; display: grid; gap: 4px; min-width: max-content; max-width: 200px; padding: 7px 9px;
+  border: 1px solid #6b5631; border-radius: 5px; background: #17151af2; box-shadow: 0 3px 12px #000b; font-size: 10px; color: #d8ceb6;
+  transform: translateX(-50%); white-space: normal; }
+.marker-info span { max-width: 200px; }
+.marker-info .holding { color: #e8c877; font-size: 10.5px; }
+.marker-info strong { font: 700 11px 'Cinzel', serif; letter-spacing: 1px; color: #f4e9cc; }
+@media (max-width: 760px) {
+  .army-token { width: 20px; height: 20px; border-width: 1.5px !important; }
+  .army-token svg { width: 13px; height: 13px; }
+  .marker.mine .army-token { box-shadow: 0 0 0 3px rgba(244,220,156,.33), 0 1px 4px #000c; }
+  .marker.active .army-token { outline-width: 1.5px; outline-offset: 2px; }
+  .castle-token { width: 13px; height: 13px; }
+  .castle-token.great { width: 16px; height: 16px; }
+  .castle-token.capital { width: 18px; height: 18px; }
+  .castle-token.minor { width: 9px; height: 9px; }
+  .castle-token .garrison-pips { gap: 1px; }
+  .castle-token .garrison-pips i { width: 3px; height: 3px; }
+  .marker-info { max-width: 160px; padding: 6px 7px; }
+}
+.move-ways, .travel-trails { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.move-ways polyline, .travel-trails polyline { vector-effect: non-scaling-stroke; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+.move-ways g { opacity: .5; --way: #e8dcc0; }
+.move-ways g.chosen { opacity: 1; }
+.move-ways .way-road, .way-picker .way-road { --way: #e0b25c; }
+.move-ways .way-river, .way-picker .way-river { --way: #6fb6e8; }
+.move-ways .way-wilds, .way-picker .way-wilds { --way: #e8dcc0; }
+.move-ways .way-edge { stroke: #0b0a0d; stroke-width: 6; }
+.move-ways .way-line { stroke: var(--way); stroke-width: 3; }
+.move-ways .way-wilds .way-line { stroke-dasharray: 6 5; }
+/* The rest of a road march that stops partway: where it goes on next turn. */
+.move-ways .way-rest-edge { stroke: #0b0a0d; stroke-width: 6; stroke-dasharray: 5 6; opacity: .7; }
+.move-ways .way-rest { stroke: var(--way); stroke-width: 3; stroke-dasharray: 5 6; }
+.travel-trails .trail-ghost { stroke: rgba(10,9,12,.55); stroke-width: 2; stroke-dasharray: 2 6; }
+.travel-trails .trail-path { stroke: var(--trail); stroke-width: 3; stroke-dasharray: 9 6; filter: drop-shadow(0 0 3px rgba(0,0,0,.9)); }
+.way-picker { display: grid; gap: 5px; }
+@media (max-width: 760px) { .move-bubble .way-picker { display: none; } }
+.way-picker button { padding: 6px 8px; border: 1px solid #5b4b33; border-left: 4px solid var(--way); border-radius: 6px; background: #1d1a15; color: #efe6d2; font: inherit; text-align: left; cursor: pointer; }
+.way-picker button[aria-pressed="true"] { border-color: var(--way); background: #3a2d18; }
+.way-picker b { display: block; font-size: 12.5px; }
+.way-picker span { display: block; color: #cfc4ab; font-size: 11px; }
 .destination { position: absolute; z-index: 6; width: 20px; height: 20px; border: 3px solid #f2d578; border-radius: 50%; box-shadow: 0 0 0 4px #f2d57855; transform: translate(-50%, -50%) scale(var(--marker-scale, 1)); pointer-events: none; }
 .destination.bad { border-color: #e0604c; box-shadow: 0 0 0 4px #e0604c55; }
 .move-bubble { position: absolute; z-index: 9; width: 220px; display: grid; gap: 4px; padding: 10px 11px; border: 1px solid #8c6b33; border-radius: 10px;
   background: #17151af4; box-shadow: 0 12px 30px #000c; color: #e6dcc2; font-size: 11px; transform-origin: 50% 100%;
-  transform: translate(-50%, calc(-100% - 18px)) scale(var(--marker-scale, 1)); }
-.move-bubble.below { transform-origin: 50% 0; transform: translate(-50%, 18px) scale(var(--marker-scale, 1)); }
+  --bx: -50%; transform: translate(var(--bx), calc(-100% - 18px)) scale(var(--marker-scale, 1)); }
+.move-bubble.below { transform-origin: 50% 0; transform: translate(var(--bx), 18px) scale(var(--marker-scale, 1)); }
+.move-bubble.edge-left { --bx: -24px; transform-origin: 0 100%; }
+.move-bubble.edge-right { --bx: calc(24px - 100%); transform-origin: 100% 100%; }
+.move-bubble.below.edge-left { transform-origin: 0 0; }
+.move-bubble.below.edge-right { transform-origin: 100% 0; }
 .move-bubble strong { font: 600 14px 'Cinzel', serif; color: #f6dea0; }
 .bubble-buttons { display: flex; gap: 6px; margin-top: 4px; }
 .turn-banner { position: absolute; left: 50%; top: 12px; z-index: 9; display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 8px; transform: translateX(-50%);
@@ -1473,6 +1846,7 @@ h1, h2 { font-family: 'Cinzel', 'Barlow Condensed', serif; font-weight: 600; col
 .toasts p { margin: 0; padding: 8px 11px; border: 1px solid #3a3530; border-left: 3px solid var(--gold); border-radius: 6px; background: #17151af0; color: #e6dcc2; font-size: 12px; line-height: 1.4;
   box-shadow: 0 8px 22px #000a; animation: toast-in .3s ease-out; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
+.follow-toggle[aria-pressed="true"] { border-color: #b38a3c !important; color: #f2d58b !important; }
 .zoom-controls { position: absolute; right: 12px; bottom: 12px; z-index: 9; display: flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid #3a3530; border-radius: 8px; background: #17151ae6; }
 .zoom-controls button { min-width: 30px; height: 30px; padding: 0 8px; border: 0; border-radius: 5px; background: #2a262b; color: #eee3c9; font: 600 13px 'DM Sans', sans-serif; cursor: pointer; }
 .zoom-controls button:disabled { opacity: .4; }
@@ -1604,7 +1978,7 @@ h1, h2 { font-family: var(--cine-title); font-weight: 700; letter-spacing: 1.2px
 .join-form input:focus, .host-card input:focus, .claim-fields input:focus, .claim-fields select:focus { outline: none; border-color: var(--cine-gold); box-shadow: 0 0 0 3px rgba(217,178,106,.14); }
 .join-form input { font-family: var(--cine-title); }
 .welcome { background: radial-gradient(60% 55% at 50% 45%, rgba(11,10,13,.3), rgba(6,5,8,.93) 75%),
-  linear-gradient(180deg, rgba(6,5,8,.5), rgba(6,5,8,.2) 40%, rgba(40,6,6,.55) 100%), url('/map-assets/westeros/map.webp') center / cover; }
+  linear-gradient(180deg, rgba(6,5,8,.5), rgba(6,5,8,.2) 40%, rgba(40,6,6,.55) 100%), url("/map-assets/westeros/map.webp?v=2") center / cover; }
 .welcome-card, .claim-card { position: relative; border: 1px solid var(--cine-line-strong); border-radius: 4px;
   background: linear-gradient(180deg, rgba(22,15,17,.93), rgba(10,9,12,.96)); box-shadow: 0 30px 90px rgba(0,0,0,.75), inset 0 0 60px rgba(179,52,43,.06);
   animation: cine-rise .6s ease-out both; }
@@ -1614,7 +1988,7 @@ h1, h2 { font-family: var(--cine-title); font-weight: 700; letter-spacing: 1.2px
   filter: drop-shadow(0 2px 14px rgba(217,178,106,.25)); }
 .crown { fill: var(--cine-gold-hi); filter: drop-shadow(0 0 14px rgba(244,220,156,.45)); }
 .saved-button, .forget { border-color: var(--cine-line); background: rgba(20,17,22,.85); }
-.lobby { background: radial-gradient(70% 60% at 50% 30%, rgba(11,10,13,.55), rgba(6,5,8,.95) 80%), url('/map-assets/westeros/map.webp') center / cover; }
+.lobby { background: radial-gradient(70% 60% at 50% 30%, rgba(11,10,13,.55), rgba(6,5,8,.95) 80%), url("/map-assets/westeros/map.webp?v=2") center / cover; }
 .lobby-head h1.code { font: 700 50px var(--cine-title); letter-spacing: 12px; color: var(--cine-gold-hi); text-shadow: 0 0 26px var(--cine-glow); }
 .house-tile { border: 1px solid var(--cine-line); border-top: 3px solid var(--house); border-radius: 4px;
   background: linear-gradient(180deg, color-mix(in srgb, var(--house) 14%, #121015), #0c0b0e); box-shadow: var(--cine-inset), 0 10px 24px rgba(0,0,0,.4);

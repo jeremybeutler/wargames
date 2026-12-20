@@ -3,6 +3,7 @@ package org.wargames;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,7 +24,8 @@ import org.wargames.GameSessionController.Room;
  * </ul>
  *
  * Easy bots pick the nearest target, wander part of the way and take bad fights. Hard bots
- * weigh each fight by simulating the dice and only take good odds.
+ * weigh each fight by simulating the dice and only take good odds. AI bots let a language
+ * model choose among their legal options ({@link WarAi}), and play as hard bots without it.
  */
 final class WarBot {
     private static final Logger LOG = LoggerFactory.getLogger(WarBot.class);
@@ -31,6 +33,12 @@ final class WarBot {
     interface Actions {
         /** Movement points to reach (x, y), or infinity if the move is not allowed. */
         double cost(Room room, Party party, double x, double y);
+
+        /** The ground at (x, y), or null if it isn't known. */
+        default String terrain(Room room, double x, double y) {
+            return null;
+        }
+
         void move(Room room, Party party, double x, double y);
         void attack(Room room, Party party, String targetId);
         void destroyRing(Room room, Party ringBearer);
@@ -51,6 +59,7 @@ final class WarBot {
 
     static final String EASY = "easy";
     static final String HARD = "hard";
+    static final String AI = "ai";
     private static final String FREE = "Free Peoples";
 
     private final Room room;
@@ -58,13 +67,15 @@ final class WarBot {
     private final Actions actions;
     private final Random random;
     private final boolean hard;
+    private Map<String, String> intents = Map.of();
+    private List<String> journey = List.of();
 
     private WarBot(Room room, Party bot, Actions actions, Random random) {
         this.room = room;
         this.bot = bot;
         this.actions = actions;
         this.random = random;
-        this.hard = HARD.equals(bot.bot);
+        this.hard = !EASY.equals(bot.bot);
     }
 
     static void playTurn(Room room, Party bot, Actions actions, Random random) {
@@ -95,6 +106,302 @@ final class WarBot {
             LOG.info("Bot {} stopped its turn early: {}", bot.name, refused.getMessage());
         }
         finish();
+    }
+
+    // ------------------------------------------------------------------ AI bots
+
+    /** One thing an AI bot may do this turn: rest, or go to (x, y), which may be where it stands. */
+    record Option(boolean rest, double x, double y, String text) {}
+
+    /** What the AI is asked: the situation as the bot's team sees it, and its numbered options. */
+    record Brief(List<Option> options, String prompt, String place) {}
+
+    /** What a leader remembers: each AI ally's last words, by party id, and where its own last turns began. */
+    record Memory(Map<String, String> intents, List<String> journey) {
+        static final Memory NONE = new Memory(Map.of(), List.of());
+    }
+
+    /** The AI's answer. On Mount Doom, "attack" makes the Ring-bearer destroy the Ring. */
+    record Choice(Option option, boolean attack, boolean ability, boolean wearRing, String intent) {}
+
+    static Brief brief(Room room, Party bot, Actions actions, Memory memory) {
+        WarBot mind = new WarBot(room, bot, actions, new Random());
+        mind.intents = memory.intents();
+        mind.journey = memory.journey();
+        return mind.brief();
+    }
+
+    /** Plays the turn the AI chose. Anything it picked that the rules don't allow is skipped. */
+    static void playChoice(Room room, Party bot, Actions actions, Random random, Choice choice) {
+        new WarBot(room, bot, actions, random).play(choice);
+    }
+
+    private void play(Choice choice) {
+        try {
+            Option option = choice.option();
+            if (option.rest()) {
+                actions.rest(room, bot);
+                return;
+            }
+            if (choice.ability() && abilityReady(Heroes.MIRROR, Heroes.EYE)
+                || choice.ability() && abilityReady(Heroes.RALLY) && bot.units < bot.initialUnits) {
+                actions.useAbility(room, bot);
+            }
+            if (choice.wearRing() && canWearRing()) actions.wearRing(room, bot);
+            if (mapDistance(bot.x, bot.y, option.x(), option.y()) >= 0.3) actions.move(room, bot, option.x(), option.y());
+            if (choice.attack() && stillMyTurn()) {
+                if (isRingBearer() && GameSessionController.atMountDoom(room, bot)) {
+                    actions.destroyRing(room, bot);
+                    return;
+                }
+                String target = targetHere();
+                if (target != null) {
+                    if (choice.ability() && abilityReady(Heroes.CHARGE, Heroes.DEAD, Heroes.VOICE)) actions.useAbility(room, bot);
+                    actions.attack(room, bot, target);
+                }
+            }
+        } catch (RuntimeException refused) {
+            LOG.info("AI bot {} stopped its turn early: {}", bot.name, refused.getMessage());
+        }
+        finish();
+    }
+
+    private boolean canWearRing() {
+        return isRingBearer() && !bot.ringWorn && !bot.attacked && room.corruption < GameSessionController.BURDEN_MAX;
+    }
+
+    /** The enemy party or stronghold the bot stands on, or null. */
+    private String targetHere() {
+        return enemies().stream().filter(party -> GameSessionController.sameLocation(bot.x, bot.y, party.x, party.y))
+            .map(party -> party.id).findFirst()
+            .orElseGet(() -> room.objectives.stream().filter(city -> !city.owner.equals(bot.team)
+                && GameSessionController.sameLocation(bot.x, bot.y, city.x, city.y)).map(city -> city.id).findFirst().orElse(null));
+    }
+
+    private Brief brief() {
+        List<Option> options = new ArrayList<>();
+        options.add(new Option(false, bot.x, bot.y, "Stay here." + fightAt(bot.x, bot.y, false)));
+        boolean safe = room.objectives.stream().anyMatch(city -> city.owner.equals(bot.team)
+            && GameSessionController.sameLocation(bot.x, bot.y, city.x, city.y));
+        if (isRingBearer() && safe && room.corruption > 0) {
+            options.add(new Option(true, bot.x, bot.y, "Rest here this whole turn: the Ring's burden drops from "
+                + room.corruption + " to " + Math.max(0, room.corruption - 2) + "."));
+        }
+        addMarch(options, "Mount Doom", room.mountDoomX, room.mountDoomY);
+        for (Party party : room.parties) {
+            if (party == bot || !party.alive) continue;
+            boolean friend = party.team.equals(bot.team);
+            if (!friend && party.hidden) continue;
+            addMarch(options, (friend ? "your ally " : "the enemy ") + party.name, party.x, party.y);
+        }
+        for (Objective city : room.objectives) {
+            addMarch(options, (city.owner.equals(bot.team) ? "your side's stronghold " : "the enemy stronghold ") + city.name, city.x, city.y);
+        }
+        // Anywhere else: a full march in any direction, for hiding, flanking or keeping away.
+        for (int index = 0; index < COMPASS.length; index++) {
+            double angle = index * Math.PI / 4;
+            double far = bot.movementRemaining * 15 / room.mapWidthMiles * 100;
+            addMarch(options, null, Math.max(1, Math.min(99, bot.x + far * Math.cos(angle))),
+                Math.max(1, Math.min(99, bot.y + far * Math.sin(angle) * 2)));
+        }
+        return new Brief(options, prompt(options), GameSessionController.placeName(room, bot.x, bot.y));
+    }
+
+    /** Adds a march to a place (or, without a name, in a direction), or as far toward it as this turn's movement allows. */
+    private void addMarch(List<Option> options, String name, double x, double y) {
+        if (bot.moved || mapDistance(bot.x, bot.y, x, y) < 0.3) return;
+        double cost = actions.cost(room, bot, x, y);
+        boolean arrives = cost <= bot.movementRemaining + 0.0001;
+        double reach = 1;
+        if (!arrives) {
+            double low = 0;
+            double high = 1;
+            for (int step = 0; step < 12; step++) {
+                double t = (low + high) / 2;
+                if (actions.cost(room, bot, lerp(bot.x, x, t), lerp(bot.y, y, t)) <= bot.movementRemaining + 0.0001) low = t;
+                else high = t;
+            }
+            reach = low;
+        }
+        double toX = lerp(bot.x, x, reach);
+        double toY = lerp(bot.y, y, reach);
+        if (mapDistance(bot.x, bot.y, toX, toY) < 0.3) return;
+        String ground = actions.terrain(room, toX, toY);
+        String ends = ground == null || arrives && name != null ? "" : " You end " + GameSessionController.placeName(room, toX, toY)
+            + " on " + ground.replace('-', ' ') + " ground.";
+        if (name == null) {
+            options.add(new Option(false, toX, toY, "March " + compass(x - bot.x, (y - bot.y) * 0.5) + "." + ends + dangerAt(toX, toY)));
+            return;
+        }
+        options.add(new Option(false, toX, toY, "March to " + name + (arrives ? ": you arrive this turn." + fightAt(x, y, true)
+            : String.format(java.util.Locale.ROOT, ": about %d turns away, you get %.0f%% of the way.",
+                (int) Math.ceil(cost / bot.movementMax), reach * 100)) + ends + dangerAt(toX, toY)));
+    }
+
+    /** What an attack at this spot would be, with the odds. Enemies the bot's team can't see are not mentioned. */
+    private String fightAt(double x, double y, boolean moving) {
+        if (isRingBearer() && mapDistance(x, y, room.mountDoomX, room.mountDoomY) <= GameSessionController.MOUNT_DOOM_REACH) {
+            List<Party> guards = visibleEnemies().stream().filter(enemy -> GameSessionController.atMountDoom(room, enemy)).toList();
+            return " Attack = destroy the Ring and win the war" + (guards.isEmpty() ? " (no enemy is seen there)."
+                : String.format(java.util.Locale.ROOT, ", if you survive one fight each with %s: about %.0f%%.",
+                    String.join(", ", guards.stream().map(guard -> guard.name).toList()), 100 * survival(guards)));
+        }
+        Party defender = visibleEnemies().stream()
+            .filter(enemy -> GameSessionController.sameLocation(x, y, enemy.x, enemy.y)).findFirst().orElse(null);
+        Objective city = defender != null ? null : room.objectives.stream().filter(place -> !place.owner.equals(bot.team)
+            && GameSessionController.sameLocation(x, y, place.x, place.y)).findFirst().orElse(null);
+        if (defender == null && city == null) return "";
+        String text = String.format(java.util.Locale.ROOT, " Attack = fight %s, %.0f%% to win",
+            defender != null ? defender.name : city.name, 100 * odds(defender, city, moving, null));
+        if (abilityReady(Heroes.CHARGE, Heroes.DEAD, Heroes.VOICE)) {
+            text += String.format(java.util.Locale.ROOT, " (%.0f%% with your ability)",
+                100 * odds(defender, city, moving, Heroes.of(bot).key()));
+        }
+        int left = defender != null ? defender.units : city.units;
+        return text + (left > 0 ? "; a win removes 1 of its " + left + " units."
+            : defender != null ? "; a win defeats it." : "; a win captures it.");
+    }
+
+    /** The Ring-bearer's chance to outlive one fight with each guard on Mount Doom, where it defends at -1. */
+    private double survival(List<Party> guards) {
+        String terrain = bot.terrain;
+        int units = bot.units;
+        try {
+            bot.terrain = "mount-doom";
+            // chances[n]: alive with n units left
+            double[] chances = new double[units + 1];
+            chances[units] = 1;
+            for (Party guard : guards) {
+                double[] next = new double[units + 1];
+                for (int left = 0; left <= units; left++) {
+                    if (chances[left] == 0) continue;
+                    bot.units = left;
+                    GameSessionController.Matchup m = GameSessionController.matchup(room, guard, bot, null);
+                    double lose = winOdds(m.attackDice(), m.attackModifier(), m.defenseDice(), m.defenseModifier());
+                    next[left] += chances[left] * (1 - lose);
+                    if (left > 0) next[left - 1] += chances[left] * lose;
+                }
+                chances = next;
+            }
+            return java.util.Arrays.stream(chances).sum();
+        } finally {
+            bot.terrain = terrain;
+            bot.units = units;
+        }
+    }
+
+    /** The true odds of an attack, leaders' abilities included. */
+    private double odds(Party defender, Objective city, boolean moving, String charge) {
+        boolean moved = bot.moved;
+        String readied = bot.charge;
+        try {
+            bot.moved = moved || moving;
+            bot.charge = charge;
+            GameSessionController.Matchup m = GameSessionController.matchup(room, bot, defender, city);
+            return winOdds(m.attackDice(), m.attackModifier(), m.defenseDice(), m.defenseModifier());
+        } finally {
+            bot.moved = moved;
+            bot.charge = readied;
+        }
+    }
+
+    private String dangerAt(double x, double y) {
+        if (!isRingBearer()) return "";
+        long near = visibleEnemies().stream().filter(enemy -> mapDistance(x, y, enemy.x, enemy.y) < ENEMY_REACH * 1000 / room.mapWidthMiles).count();
+        return near == 0 ? " No seen enemy could reach you there next turn." : " " + near + " seen enemy part" + (near == 1 ? "y" : "ies") + " could reach you there.";
+    }
+
+    /**
+     * The situation in the character's own eyes: who they are, what is at stake, how the world
+     * works, what they know, and what they can do. It explains; it does not tell them what to do.
+     */
+    private String prompt(List<Option> options) {
+        boolean free = FREE.equals(bot.team);
+        Party bearer = GameSessionController.ringBearer(room);
+        String bearerName = bearer == null ? "the Ring-bearer" : bearer.name;
+        StringBuilder text = new StringBuilder("You are ").append(bot.name).append(", ").append(Characters.nature(bot.name))
+            .append(" This is the War of the Ring, played out on a map of Middle-earth. Think and act as ").append(bot.name)
+            .append(" would, wholeheartedly trying to win.\n\nWHAT IS AT STAKE\n");
+        if (isRingBearer()) text.append("You carry the One Ring. If you bring it to Mount Doom and destroy it there, the Free Peoples win the war. If you fall, Sauron takes the Ring and everything is lost. ");
+        else if (free) text.append("You fight for the Free Peoples. ").append(bearerName).append(" carries the One Ring. If ").append(bearerName)
+            .append(" brings it to Mount Doom and destroys it there, you all win, even if you yourself have fallen. If ").append(bearerName).append(" falls, everything is lost. ");
+        else text.append("You fight for Sauron's Forces. ").append(bearerName).append(" carries the One Ring toward Mount Doom. If it is destroyed there, your side loses for ever. If ")
+            .append(bearerName).append(" falls, the Ring is Sauron's and you all win, even if you yourself have fallen. ");
+        text.append("Sauron's Forces also win if they hold every stronghold. Your side wins or loses together.\n\nHOW THE WORLD WORKS\n")
+            .append("- Each round every party takes one turn: one march, then one attack on a party or stronghold it has reached. On open plains a full march is about ")
+            .append(Math.round(bot.movementMax * 15.0)).append(" miles for you; forest, mountains and ash are slower, and rivers cost extra.\n")
+            .append("- In a battle each side rolls one die per unit, or one if it has none. The higher total wins and ties go to the defender. The loser loses a unit, or falls if it had none left. A stronghold is captured the same way.\n")
+            .append("- Ending a march in mountains or on volcanic ash hides you from the enemy; forest and Mount Doom may. Enemies hide the same way. Meeting or fighting reveals both sides.\n")
+            .append("- When the bearer moves to destroy the Ring, every enemy party on Mount Doom, seen or hidden, first fights the bearer once.\n")
+            .append("- The Ring is a burden, now ").append(room.corruption).append(" of 12. It grows by 1 each round. At 6 the Eye reveals the bearer once. From 9 the land no longer hides the bearer. At 12 nothing hides the bearer, who also fights worse. ")
+            .append("Wearing the Ring hides the bearer until the round ends but adds ").append(bearer != null && Heroes.has(bearer, Heroes.FAITHFUL) ? 1 : 2)
+            .append(". A bearer who starts a turn on a friendly stronghold may rest there instead of marching or fighting, which takes away 2; only marching to one does not.\n");
+        Heroes.Ability ability = Heroes.of(bot);
+        if (ability != null) text.append("- Your gift, ").append(ability.title()).append(": ").append(ability.text())
+            .append(!ability.active() ? " It always works." : bot.abilityUsed ? " You have already used it." : " You have not used it yet.").append("\n");
+
+        text.append("\nWHAT YOU KNOW (round ").append(room.round).append(")\n");
+        for (Party party : room.parties) {
+            boolean friend = party.team.equals(bot.team);
+            text.append("- ").append(party.name).append(party == bot ? " (you)" : friend ? " (ally)" : " (enemy)");
+            if (!party.alive) {
+                text.append(" has fallen.\n");
+                continue;
+            }
+            if (party == bearer) text.append(", the Ring-bearer");
+            if (!friend && party.hidden) text.append(": hidden, whereabouts unknown.\n");
+            else {
+                text.append(": ").append(party.units).append(party.units == 1 ? " unit, " : " units, ").append(where(party.x, party.y));
+                if (friend) text.append(party.hidden ? ", hidden from the enemy" : ", in the enemy's sight");
+                text.append(".\n");
+            }
+            String intent = friend && party != bot ? intents.get(party.id) : null;
+            if (intent != null) text.append("  ").append(party.name).append(" last told you: \"").append(intent).append("\"\n");
+        }
+        for (Objective city : room.objectives) {
+            text.append("- ").append(city.name).append(", a stronghold of ").append(city.owner).append(": garrison ").append(city.units)
+                .append(", ").append(where(city.x, city.y)).append(".\n");
+        }
+        if (!journey.isEmpty()) text.append("Where your last turns began: ").append(String.join("; ", journey)).append(". Now you are ")
+            .append(GameSessionController.placeName(room, bot.x, bot.y)).append(".\n");
+        if (intents.get(bot.id) != null) text.append("On your last turn you said: \"").append(intents.get(bot.id)).append("\"\n");
+        List<String> order = GameSessionController.turnOrder(room).stream().skip(room.turnIndex + 1L).map(party -> party.name).toList();
+        text.append(order.isEmpty() ? "You act last this round.\n" : "Still to act this round after you: " + String.join(", ", order) + ".\n");
+        List<String> news = news();
+        if (!news.isEmpty()) text.append("\nWHAT HAS HAPPENED LATELY\n- ").append(String.join("\n- ", news)).append("\n");
+
+        text.append("\nWHAT YOU CAN DO NOW\n");
+        for (int index = 0; index < options.size(); index++) text.append(index + 1).append(". ").append(options.get(index).text()).append("\n");
+        return text.append("\nConsider what matters most to your side, what the enemy is likely to do, and what your allies intend. Then answer with:\n")
+            .append("intent: one short sentence in your own voice, telling your allies what you mean to do and why (only they hear it)\n")
+            .append("option: the number of your choice\nattack: whether to make the attack or destroy the Ring, where that choice offers it\n")
+            .append("ability: whether to use your gift now, if it is one you use once\nwearRing: whether to put on the Ring before you move, if you carry it").toString();
+    }
+
+    /** "near Edoras, 90 miles from you, 310 miles from Mount Doom" */
+    private String where(double x, double y) {
+        double miles = room.mapWidthMiles / 100;
+        double fromYou = mapDistance(bot.x, bot.y, x, y);
+        return GameSessionController.placeName(room, x, y)
+            + (fromYou < 0.3 ? "" : ", " + Math.round(fromYou * miles) + " miles " + compass(x - bot.x, (y - bot.y) * 0.5) + " of you")
+            + ", " + Math.round(mapDistance(x, y, room.mountDoomX, room.mountDoomY) * miles) + " miles from Mount Doom";
+    }
+
+    private static final String[] COMPASS = {"east", "south-east", "south", "south-west", "west", "north-west", "north", "north-east"};
+
+    /** Map directions: x grows eastward and y southward. */
+    private static String compass(double dx, double dy) {
+        return COMPASS[Math.floorMod((int) Math.round(Math.atan2(dy, dx) / (Math.PI / 4)), 8)];
+    }
+
+    /** The latest events everyone at the table saw, from the campaign only (the lobby's name players). */
+    private List<String> news() {
+        int start = 0;
+        for (int index = 0; index < room.events.size(); index++) {
+            if (room.events.get(index).startsWith("Campaign begins")) start = index + 1;
+        }
+        if (start == 0) return List.of();
+        return room.events.subList(Math.max(start, room.events.size() - 14), room.events.size());
     }
 
     private void finish() {
