@@ -249,11 +249,33 @@ class GameSessionControllerTest {
         Party theoden = party(room, "theoden");
 
         GameSessionController.fight(room, khamul, theoden, dice(2, 6, 1));   // 2 vs. 7
-        GameSessionController.finishAction(room);
+        GameSessionController.finishAction(room, khamul);
 
         assertFalse(khamul.alive);
         assertEquals(2, room.round);
         assertEquals(0, room.turnIndex);
+    }
+
+    @Test
+    void anAttackerWhoFallsOnTheirTurnPassesItToTheNextInLine() {
+        Room room = room();
+        room.turnOrderIds = new ArrayList<>(List.of("frodo", "theoden", "khamul", "aragorn", "saruman", "sauron"));
+        room.turnIndex = 2;
+        GameSessionController.Objective shire = new GameSessionController.Objective();
+        shire.id = "shire";
+        shire.owner = "Free Peoples";
+        room.objectives.add(shire);
+        Party khamul = party(room, "khamul");
+        khamul.units = 0;
+        khamul.attacked = true;
+        Party theoden = party(room, "theoden");
+
+        GameSessionController.fight(room, khamul, theoden, dice(1, 6, 6, 6));
+        GameSessionController.finishAction(room, khamul);
+
+        assertFalse(khamul.alive);
+        assertEquals("aragorn", GameSessionController.turnOrder(room).get(room.turnIndex).id);
+        assertFalse(GameSessionController.turnOrder(room).contains(khamul));
     }
 
     @Test

@@ -1,5 +1,6 @@
 <script setup>
 // Picks how the next attack is fought. Tactics that can't be used here are shown, disabled, with why.
+import { computed } from 'vue'
 import { TACTICS, tacticRefusal } from './tactics.js'
 
 const props = defineProps({
@@ -8,6 +9,7 @@ const props = defineProps({
   allyNear: { type: Boolean, default: false },
 })
 const emit = defineEmits(['update:modelValue'])
+const chosen = computed(() => TACTICS.find(tactic => tactic.key === props.modelValue) || TACTICS[0])
 
 function refusal(key) {
   return tacticRefusal(key, { againstWalls: props.againstWalls, allyNear: props.allyNear })
@@ -21,6 +23,7 @@ function refusal(key) {
       :title="refusal(tactic.key) || tactic.short" @click="emit('update:modelValue', tactic.key)">
       <b>{{ tactic.label }}</b><span>{{ refusal(tactic.key) || tactic.short }}</span>
     </button>
+    <p class="tactic-note">{{ chosen.short }}</p>
   </div>
 </template>
 
@@ -32,4 +35,13 @@ function refusal(key) {
 .tactic-picker button span { font-size: 10.5px; line-height: 1.3; opacity: .78; }
 .tactic-picker button[aria-checked="true"] { border-color: #d9b45c; background: linear-gradient(#3a2b14, #241a0d); box-shadow: 0 0 0 1px #d9b45c55 inset; }
 .tactic-picker button:disabled { opacity: .42; cursor: not-allowed; }
+.tactic-note { display: none; }
+/* Phones: one row of four, with the chosen tactic's effect spelled out underneath. */
+@media (max-width: 760px) {
+  .tactic-picker { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  .tactic-picker button { min-height: 40px; place-items: center; padding: 4px 2px; text-align: center; }
+  .tactic-picker button b { font-size: 10.5px; letter-spacing: .2px; }
+  .tactic-picker button span { display: none; }
+  .tactic-note { display: block; grid-column: 1 / -1; margin: 0; font-size: 11px; line-height: 1.35; opacity: .8; }
+}
 </style>

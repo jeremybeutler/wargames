@@ -74,6 +74,8 @@ final class ThronesState {
         /** "easy" or "hard" when a bot plays this house; it competes like a player. */
         public String bot;
         public boolean alive;
+        /** The leader fell this turn: the house's turn ends and the heir acts next round. */
+        public boolean fell;
         public boolean hidden;
         public int visibleUntilRound = -1;
         public String terrain = "plains";

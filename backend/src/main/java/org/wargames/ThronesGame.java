@@ -725,6 +725,7 @@ final class ThronesGame {
     void succession(Room room, House house, boolean inPlace) {
         String fallen = house.leader;
         house.heirIndex += 1;
+        house.fell = true;
         if (house.heirIndex >= house.heirs.size()) {
             eliminate(room, house, fallen + " was the last of the line.");
             return;
@@ -1041,6 +1042,12 @@ final class ThronesGame {
         checkLastStanding(room);
         if (!room.winners.isEmpty()) return;
         House actor = house(room, actorId);
+        if (actor.alive && actor.fell && actor == current(room)) {
+            // The leader died on their own turn: the heir does not act until the next one.
+            room.events.add(actor.leader + " takes up " + actor.name + "'s banner; their turn is over.");
+            advanceTurn(room);
+            return;
+        }
         if (actor.alive) return;
         List<House> order = turnOrder(room);
         if (room.turnIndex >= order.size()) {
@@ -1090,6 +1097,7 @@ final class ThronesGame {
 
     void beginTurn(Room room) {
         House house = current(room);
+        house.fell = false;
         house.moved = false;
         house.attacked = false;
         house.attacksLeft = 1;

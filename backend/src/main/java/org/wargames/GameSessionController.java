@@ -46,17 +46,17 @@ public class GameSessionController {
     private static final int CODE_LENGTH = 6;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final List<Party> ROSTER = List.of(
-        new Party("frodo", "Frodo", "Free Peoples", "Hobbits", 1, "Hobbiton", true, 14),
-        new Party("theoden", "Théoden", "Free Peoples", "Riders of Rohan", 2, "Edoras", false, 12),
-        new Party("aragorn", "Aragorn", "Free Peoples", "Fellowship", 3, "Rivendell", false, 12),
-        new Party("khamul", "Khamûl", "Sauron's Forces", "Easterlings", 1, "Rhûn", false, 12),
-        new Party("saruman", "Saruman", "Sauron's Forces", "Uruk-hai", 2, "Isengard", false, 12),
-        new Party("sauron", "Sauron", "Sauron's Forces", "Orcs", 3, "Barad-dûr", false, 12)
+        new Party("frodo", "Frodo", "Free Peoples", "Hobbits", 2, "Hobbiton", true, 14),
+        new Party("theoden", "Théoden", "Free Peoples", "Riders of Rohan", 3, "Edoras", false, 12),
+        new Party("aragorn", "Aragorn", "Free Peoples", "Fellowship", 4, "Rivendell", false, 12),
+        new Party("khamul", "Khamûl", "Sauron's Forces", "Easterlings", 2, "Rhûn", false, 12),
+        new Party("saruman", "Saruman", "Sauron's Forces", "Uruk-hai", 3, "Isengard", false, 12),
+        new Party("sauron", "Sauron", "Sauron's Forces", "Orcs", 4, "Barad-dûr", false, 12)
     );
     /** The optional 8-player expansion: one more party, and its home stronghold, per side. */
     private static final List<Party> EXPANSION_ROSTER = List.of(
-        new Party("elves", "Galadriel", "Free Peoples", "Elves", 2, "Lothlórien", false, 12),
-        new Party("witchking", "Witch-king", "Sauron's Forces", "Ringwraiths", 2, "Minas Morgul", false, 12)
+        new Party("elves", "Galadriel", "Free Peoples", "Elves", 3, "Lothlórien", false, 12),
+        new Party("witchking", "Witch-king", "Sauron's Forces", "Ringwraiths", 3, "Minas Morgul", false, 12)
     );
     private static final List<Objective> OBJECTIVES = List.of(
         new Objective("shire", "The Shire", "Hobbiton", "Free Peoples", 1),
@@ -838,7 +838,7 @@ public class GameSessionController {
             requireTactic(room, attacker, tactic, false);
             attacker.attacked = true;
             fight(room, attacker, defender, GameSessionController::rollDie, tactic);
-            finishAction(room);
+            finishAction(room, attacker);
             return;
         }
 
@@ -852,7 +852,7 @@ public class GameSessionController {
         requireTactic(room, attacker, tactic, true);
         attacker.attacked = true;
         siege(room, attacker, objective, GameSessionController::rollDie, tactic);
-        finishAction(room);
+        finishAction(room, attacker);
     }
 
     private static void requireTactic(Room room, Party attacker, Battle.Tactic tactic, boolean againstWalls) {
@@ -1064,11 +1064,16 @@ public class GameSessionController {
     }
 
     /** After an attack: keep the turn valid if the attacker fell, else end it when nothing is left to do. */
-    static void finishAction(Room room) {
+    static void finishAction(Room room, Party attacker) {
         if (room.winner != null) return;
         if (room.turnIndex >= turnOrder(room).size()) {
             room.turnIndex = turnOrder(room).size() - 1;
             advanceTurn(room);
+            return;
+        }
+        // A fallen attacker's turn is over: the next in line now starts theirs.
+        if (!attacker.alive) {
+            onTurnStart(room);
             return;
         }
         advanceIfNoActions(room);

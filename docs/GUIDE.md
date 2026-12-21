@@ -104,8 +104,17 @@ The default page is the War of the Ring lobby. Choose **Host a game** on a lapto
 set a display name, map scale and player count, and share the generated game
 code or link. **6 players** is the classic game; **8 players** adds the
 expansion: the Elves (Free Peoples, from Lothlórien) and the Ringwraiths
-(Sauron's Forces, led by the Witch-king from Minas Morgul), each with 2 units
-and a home stronghold with a garrison of 2.
+(Sauron's Forces, led by the Witch-king from Minas Morgul), each with 3 units
+and a home stronghold with a garrison of 2. Leaders start with 2 to 4 units
+(Frodo and Khamûl 2, Théoden and Saruman 3, Aragorn and Sauron 4).
+
+Each player's first campaign opens on a seven-page illustrated tutorial
+(`frontend/src/WotrTutorial.vue`), also behind **How to play** (**?** on phones).
+A leader who falls is out of the turn order at once: if they fall on their own turn,
+the next in line starts theirs. In the Iron Throne a leader who dies on their own
+turn ends it, and the heir acts next round. In both games the map's **Follow**
+button makes the camera track each turn and dive into battles; it starts off, and
+each screen keeps its own choice.
 Players open the same app on their phones, enter the code, and claim one of the
 character seats. Some parties let the player pick who represents them: the
 Hobbits are led by Frodo (default), Sam, Merry or Pippin; Rohan by Théoden,

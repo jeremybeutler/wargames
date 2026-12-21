@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { playSound, soundOn, toggleSound, unlockAudio } from './sounds.js'
 import TacticPicker from './TacticPicker.vue'
+import WotrTutorial from './WotrTutorial.vue'
 import { FLANK_REACH, TACTICS, usableTactic } from './tactics.js'
 import QRCode from 'qrcode'
 import TableTalk from './TableTalk.vue'
@@ -87,6 +88,13 @@ function teamColor(side) {
 }
 const hostRoster = computed(() => roster.filter(party => !party.expansion || playerCount.value === 8))
 const rulesOpen = ref(false)
+// The illustrated walkthrough: shown once to each player when their campaign starts.
+const TUTORIAL_KEY = 'wotr-tutorial-seen'
+const tutorialOpen = ref(false)
+function closeTutorial() {
+  tutorialOpen.value = false
+  try { localStorage.setItem(TUTORIAL_KEY, '1') } catch { /* private mode */ }
+}
 function closeRulesOnEscape(event) {
   if (event.key === 'Escape') rulesOpen.value = false
 }
@@ -1389,7 +1397,7 @@ function playBattle(log) {
     return
   }
   // The camera dives to the battlefield (TV mode already follows the action itself).
-  if (mapWorld.value && scene.x !== null && !tvMode.value) {
+  if (following.value && mapWorld.value && scene.x !== null && !tvMode.value) {
     savedCamera = savedCamera || { zoom: mapZoom.value, pan: { ...mapPan.value } }
     cameraMoving.value = true
     focusMapOn(scene.x, scene.y, isCompact.value ? 2.6 : 2.2)
@@ -1911,9 +1919,28 @@ function followActiveParty() {
   if (!party || party.x === null || party.x === undefined) resetMapView()
   else focusMapOn(party.x, party.y, 2)
 }
-// On phones the camera glides to whichever party is taking its turn, and follows it as it moves.
-// It stays put while you pick a destination, drag the map, or watch a battle.
+// With Follow turns on, the camera glides to whichever party is taking its turn and follows it
+// as it moves. It stays put while you pick a destination, drag the map, or watch a battle.
+// Each screen keeps its own choice; it starts off.
+const FOLLOW_KEY = 'wotr-follow-turns'
+const following = ref(readFollowChoice())
+function readFollowChoice() {
+  try { return localStorage.getItem(FOLLOW_KEY) === 'on' } catch { return false }
+}
+function toggleFollow() {
+  following.value = !following.value
+  try { localStorage.setItem(FOLLOW_KEY, following.value ? 'on' : 'off') } catch { /* private mode */ }
+  const party = activeParty.value
+  if (following.value && party && party.x !== null && party.x !== undefined) glideCamera(party.x, party.y)
+}
 let glideTimer = 0
+// A player's first campaign opens on the tutorial.
+watch(() => game.value?.status === 'campaign' && Boolean(game.value?.ownCharacterId), playing => {
+  if (!playing || tutorialOpen.value) return
+  let seen = true
+  try { seen = Boolean(localStorage.getItem(TUTORIAL_KEY)) } catch { /* private mode */ }
+  if (!seen) tutorialOpen.value = true
+}, { immediate: true })
 function glideCamera(x, y) {
   cameraMoving.value = true
   focusMapOn(x, y, Math.max(mapZoom.value, 1.3))
@@ -1925,7 +1952,7 @@ watch(() => [activeParty.value?.id, activeParty.value?.x, activeParty.value?.y],
     followActiveParty()
     return
   }
-  if (!isCompact.value || battleOverlay.value || movementMode.value || mapPointers.size) return
+  if (!following.value || battleOverlay.value || movementMode.value || mapPointers.size) return
   if (!['campaign', 'character'].includes(currentView.value)) return
   const party = activeParty.value
   if (!party || party.x === null || party.x === undefined) return
@@ -1991,6 +2018,8 @@ onBeforeUnmount(() => {
           :title="soundOn ? 'Sound effects on' : 'Sound effects off'" @click="toggleSound">{{ soundOn ? '🔊' : '🔇' }}</button>
         <button v-if="game?.status === 'campaign'" class="rules-toggle" type="button" :aria-expanded="chronicleOpen"
           aria-label="Chronicle" title="The chronicle of this war" @click="chronicleOpen = !chronicleOpen"><span class="chronicle-icon" aria-hidden="true">📜</span><span class="chronicle-label">Chronicle</span></button>
+        <button v-if="game" class="rules-toggle tutorial-toggle" type="button" aria-label="How to play" title="How to play"
+          @click="tutorialOpen = true"><span class="tutorial-icon" aria-hidden="true">?</span><span class="tutorial-label">How to play</span></button>
         <button v-if="game" class="rules-toggle" type="button" :aria-expanded="rulesOpen"
           @click="rulesOpen = !rulesOpen">Rules</button>
         <button v-if="musicAvailable" class="music-toggle" :class="{ playing: musicOn }" type="button"
@@ -2000,6 +2029,8 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
+    <WotrTutorial v-if="tutorialOpen" :team="ownParty?.team || ''" @close="closeTutorial"
+      @rules="closeTutorial(); rulesOpen = true" />
     <div v-if="rulesOpen" class="rules-backdrop" @click.self="rulesOpen = false">
       <section class="rules-sheet" role="dialog" aria-modal="true" aria-labelledby="rules-title">
         <header>
@@ -2544,6 +2575,8 @@ onBeforeUnmount(() => {
               <button type="button" aria-label="Reset map view" @click="resetMapView">Reset</button>
               <button v-if="ownParty?.x !== null && ownParty?.x !== undefined" type="button" class="map-locate"
                 aria-label="Center on my party" title="Center on my party" @click="centerOnOwnParty">◎</button>
+              <button v-if="!tvMode" type="button" class="map-follow" :aria-pressed="following"
+                :title="following ? 'Following each turn: tap to stop' : 'Follow each turn'" @click="toggleFollow">{{ following ? 'Following' : 'Follow' }}</button>
             </div>
             <div v-if="movementMode" class="map-instruction">Tap map to choose destination</div>
             <span class="map-scale-chip">Map scale · {{ game.mapWidthMiles.toLocaleString() }} mi</span>
@@ -3017,7 +3050,8 @@ onBeforeUnmount(() => {
 .map-zoom-controls button { min-height: 34px; border: 1px solid #405456; border-radius: 4px; background: #1d2c30; color: #e6e9df; font: 700 17px 'DM Sans',sans-serif; cursor: pointer; }
 .map-zoom-controls button:disabled { opacity: .45; cursor: not-allowed; }
 .map-zoom-controls span { display: grid; place-items: center; color: #dbc783; font-size: 9px; font-weight: 700; }
-.map-zoom-controls button[aria-label="Reset map view"], .map-zoom-controls .map-locate { grid-column: 1 / -1; min-height: 27px; font-size: 9px; letter-spacing: 1px; }
+.map-zoom-controls .map-follow[aria-pressed="true"] { border-color: #c9a45a; color: #f2d58b; }
+.map-zoom-controls button[aria-label="Reset map view"], .map-zoom-controls .map-locate, .map-zoom-controls .map-follow { grid-column: 1 / -1; min-height: 27px; font-size: 9px; letter-spacing: 1px; }
 .region-label { position: absolute; z-index: 0; transform: translate(-50%,-50%) scale(var(--marker-scale, 1)); color: #fff4d9; font: 700 clamp(10px,1.3vw,20px) 'Barlow Condensed',sans-serif; text-shadow: 0 1px 3px #111,1px 0 3px #111,-1px 0 3px #111; pointer-events: none; }
 .detail-place-label { position: absolute; z-index: 1; padding: 1px 3px; border-radius: 3px; background: #101b20b8; color: #f3ead0; font: 600 clamp(7px,.65vw,10px) 'DM Sans',sans-serif; text-shadow: 0 1px 2px #101b20; transform: translate(-50%,-50%) scale(var(--marker-scale, 1)); white-space: nowrap; pointer-events: none; }
 .detail-place-label.landmark { color: #d3ded5; font-size: clamp(6px,.55vw,8px); font-weight: 500; }
@@ -3690,6 +3724,7 @@ onBeforeUnmount(() => {
 /* The chronicle */
 .chronicle-icon { display: none; }
 @media (max-width: 760px) { .chronicle-icon { display: inline; } }
+.tutorial-icon { display: none; }
 .chronicle-intro { margin: 0 0 6px; color: var(--cine-muted); font-size: 12px; }
 .chronicle-empty { color: var(--cine-muted); font-style: italic; }
 .chronicle-entry h3 { margin-top: 16px; }
@@ -3829,7 +3864,9 @@ onBeforeUnmount(() => {
   .dock-actions { display: flex; flex-wrap: wrap; gap: 6px; }
   .dock-actions button { flex: 1 1 0; min-width: 88px; min-height: 40px; margin: 0; padding: 0 8px; font-size: 11px; }
   .dock-actions .gold-button { flex-grow: 2; }
-  .chronicle-label { display: none; }
+  .chronicle-label, .tutorial-label { display: none; }
+  .tutorial-icon { display: inline; font-weight: 800; }
+  .game-topbar-actions .rules-toggle { min-width: 36px; min-height: 36px; }
   .dock-burden { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px; color: var(--cine-muted); font-size: 10px; letter-spacing: .4px; }
   .dock-burden .burden-track i { height: 6px; }
   .dock-burden.eye-2 span, .dock-burden.eye-3 span { color: #ff9a7a; }
@@ -3861,10 +3898,14 @@ onBeforeUnmount(() => {
   .player-bottom-nav button { flex: 1; border: 0; background: transparent; color: #a8b7ae; font: 600 11px 'DM Sans',sans-serif; }
   .player-bottom-nav button.selected { color: #e0c47a; box-shadow: inset 0 2px #c7a660; }
 }
+@media (max-width: 430px) {
+  .game-brand > span:not(.game-brand-mark) { display: none; }
+}
 @media (max-width: 390px) {
   .game-topbar { gap: 6px; padding: 0 8px; }
   .game-topbar-title { padding-left: 7px; }
   .map-editor-link { max-width: 42px; overflow: hidden; }
+  .game-brand > span:not(.game-brand-mark) { display: none; }
   .host-sidebar .roster-group { width: 100%; }
   .host-sidebar .dark-group { margin-left: 0; }
 }

@@ -532,14 +532,13 @@ watch(mapWorld, world => { if (world) openView() }, { flush: 'post' })
 // put while you pick a destination, drag the map, or watch a battle.
 const cameraMoving = ref(false)
 let cameraTimer = 0
-// Following the turns is this screen's own choice, kept on this device: on for players, off for
-// the host's shared screen unless switched on there.
+// Following the turns is this screen's own choice, kept on this device; it starts off.
 const FOLLOW_KEY = 'thrones-follow-turns'
 const followChoice = ref(readFollowChoice())
 function readFollowChoice() {
   try { return localStorage.getItem(FOLLOW_KEY) } catch { return null }
 }
-const following = computed(() => followChoice.value ? followChoice.value === 'on' : !isHost.value)
+const following = computed(() => followChoice.value === 'on')
 function toggleFollow() {
   followChoice.value = following.value ? 'off' : 'on'
   try { localStorage.setItem(FOLLOW_KEY, followChoice.value) } catch { /* private mode */ }
@@ -1478,10 +1477,10 @@ onBeforeUnmount(() => {
             <div class="zoom-controls" @click.stop>
               <button type="button" aria-label="Zoom in" :disabled="mapZoom >= maxZoom - 0.001" @click="zoomBy(1.5)">+</button>
               <button type="button" aria-label="Zoom out" :disabled="mapZoom <= MIN_ZOOM" @click="zoomBy(1 / 1.5)">−</button>
-              <button type="button" @click="resetView">Whole map</button>
+              <button type="button" aria-label="Whole map" title="Whole map" @click="resetView"><span class="long">Whole map</span><span class="short" aria-hidden="true">⤢</span></button>
               <button v-if="own && own.x !== null" type="button" aria-label="Find my army" title="Find my army" @click="centerOnOwn">◎</button>
               <button type="button" class="follow-toggle" :aria-pressed="following" :title="following ? 'Following each turn: tap to stop' : 'Follow each turn'"
-                @click="toggleFollow">{{ following ? 'Following' : 'Follow turns' }}</button>
+                @click="toggleFollow"><span class="long">{{ following ? 'Following' : 'Follow turns' }}</span><span class="short">Follow</span></button>
             </div>
           </div>
         </section>
@@ -1846,6 +1845,7 @@ button.chip.season:hover { border-color: #8a7b5c; }
 .toasts p { margin: 0; padding: 8px 11px; border: 1px solid #3a3530; border-left: 3px solid var(--gold); border-radius: 6px; background: #17151af0; color: #e6dcc2; font-size: 12px; line-height: 1.4;
   box-shadow: 0 8px 22px #000a; animation: toast-in .3s ease-out; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
+.zoom-controls .short { display: none; }
 .follow-toggle[aria-pressed="true"] { border-color: #b38a3c !important; color: #f2d58b !important; }
 .zoom-controls { position: absolute; right: 12px; bottom: 12px; z-index: 9; display: flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid #3a3530; border-radius: 8px; background: #17151ae6; }
 .zoom-controls button { min-width: 30px; height: 30px; padding: 0 8px; border: 0; border-radius: 5px; background: #2a262b; color: #eee3c9; font: 600 13px 'DM Sans', sans-serif; cursor: pointer; }
@@ -2040,6 +2040,12 @@ h1, h2 { font-family: var(--cine-title); font-weight: 700; letter-spacing: 1.2px
   .toasts { max-width: calc(100% - 24px); bottom: 56px; }
   .claim-fields { grid-template-columns: 1fr; }
   .drawer { width: 100%; }
+  /* Zoom buttons stack in the top corner, as in War of the Ring, so the map's foot stays clear. */
+  .zoom-controls { top: 8px; right: 8px; bottom: auto; flex-direction: column; align-items: stretch; }
+  .zoom-controls button { min-width: 38px; min-height: 36px; padding: 0 6px; }
+  .zoom-controls .long { display: none; }
+  .zoom-controls .short { display: inline; font-size: 11px; }
+  .turn-card { overflow-y: auto; -webkit-overflow-scrolling: touch; }
 }
 /* Table talk choice on the host's setup screen */
 .chat-mode { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-bottom: 12px; }
