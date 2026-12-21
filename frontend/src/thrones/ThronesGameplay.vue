@@ -753,16 +753,26 @@ function show(gameView) {
   }
 }
 
-/** New events since the last update appear as short toasts over the map. */
+/**
+ * New events since the last update: only the one that matters most shows, briefly, over the map.
+ * Routine lines (whose turn it is, levies, gold, the Dead waiting) stay in the log, since the
+ * turn banner and the turn card already say them. Tap a toast to dismiss it.
+ */
+const ROUTINE = /'s turn\.$|^Round \d+|mustered|collected|wait beyond the Wall|raised \d+ units? at|is on the move/i
+const IMPORTANT = /fell|fallen|captured|took|taken|eliminated|joined forces|oathbreaker|Long Night|dragon|wins?\b|won\b|rises|heir/i
 function pushToasts(events) {
   const index = lastEvent === null ? -1 : events.lastIndexOf(lastEvent)
-  const fresh = index < 0 ? events.slice(-1) : events.slice(index + 1)
+  const fresh = index < 0 ? [] : events.slice(index + 1)
   lastEvent = events[events.length - 1] || lastEvent
-  for (const text of fresh.slice(-3)) {
-    const id = ++toastId
-    toasts.value = [...toasts.value.slice(-2), { id, text }]
-    window.setTimeout(() => { toasts.value = toasts.value.filter(toast => toast.id !== id) }, 6500)
-  }
+  const worth = fresh.filter(text => !ROUTINE.test(text))
+  const text = worth.findLast(line => IMPORTANT.test(line)) || worth[worth.length - 1]
+  if (!text) return
+  const id = ++toastId
+  toasts.value = [{ id, text }]
+  window.setTimeout(() => { toasts.value = toasts.value.filter(toast => toast.id !== id) }, 4500)
+}
+function dismissToast(id) {
+  toasts.value = toasts.value.filter(toast => toast.id !== id)
 }
 
 async function refresh() {
@@ -1355,7 +1365,7 @@ onBeforeUnmount(() => {
       <div class="statusbar">
         <button type="button" class="chip season" :class="game.season.toLowerCase()" :aria-expanded="seasonOpen"
           title="What does this season do?" @click="seasonOpen = !seasonOpen">
-          Round {{ game.round }} · {{ game.season }}<small v-if="!game.longNight"> · the Long Night in {{ plural(winterIn, 'round') }}</small> <b class="chip-help">?</b>
+          <span class="round-word">Round </span>{{ game.round }} · {{ game.season }}<small v-if="!game.longNight"> · the Long Night in {{ plural(winterIn, 'round') }}</small> <b class="chip-help">?</b>
         </button>
         <div v-if="seasonOpen" class="season-card" :class="game.season.toLowerCase()" role="dialog" aria-label="What the season does">
           <p class="eyebrow">{{ game.season.toUpperCase() }} · ROUND {{ game.round }}</p>
@@ -1472,7 +1482,7 @@ onBeforeUnmount(() => {
               {{ active.leader }} is on the move{{ active.bot ? '…' : '' }}
             </div>
             <div class="toasts" aria-live="polite">
-              <p v-for="toast in toasts" :key="toast.id">{{ toast.text }}</p>
+              <p v-for="toast in toasts" :key="toast.id" @click="dismissToast(toast.id)">{{ toast.text }}</p>
             </div>
             <div class="zoom-controls" @click.stop>
               <button type="button" aria-label="Zoom in" :disabled="mapZoom >= maxZoom - 0.001" @click="zoomBy(1.5)">+</button>
@@ -1842,6 +1852,7 @@ button.chip.season:hover { border-color: #8a7b5c; }
   border: 1px solid #5b4a30; border-radius: 20px; background: #17151ae6; color: #f1dfaa; font-size: 12px; pointer-events: none; white-space: nowrap; }
 .turn-banner svg { width: 22px; height: 22px; padding: 3px; border-radius: 50%; background: var(--house); fill: none; stroke: var(--house-ink); stroke-width: 2; }
 .toasts { position: absolute; left: 12px; bottom: 12px; z-index: 9; display: grid; gap: 6px; max-width: min(420px, 70%); pointer-events: none; }
+.toasts p { pointer-events: auto; cursor: pointer; }
 .toasts p { margin: 0; padding: 8px 11px; border: 1px solid #3a3530; border-left: 3px solid var(--gold); border-radius: 6px; background: #17151af0; color: #e6dcc2; font-size: 12px; line-height: 1.4;
   box-shadow: 0 8px 22px #000a; animation: toast-in .3s ease-out; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
@@ -2023,7 +2034,7 @@ h1, h2 { font-family: var(--cine-title); font-weight: 700; letter-spacing: 1.2px
 }
 /* phones: the map on top, the turn card below it */
 @media (max-width: 760px) {
-  .topbar { gap: 10px; padding: 0 12px; }
+  .topbar { min-height: 44px; gap: 10px; padding: 0 12px; }
   .topbar-title, .brand small, .exit-button { display: none; }
   .brand strong { font-size: 12px; white-space: nowrap; }
   .brand-mark { width: 30px; height: 30px; }
@@ -2037,7 +2048,30 @@ h1, h2 { font-family: var(--cine-title); font-weight: 700; letter-spacing: 1.2px
   .turn-card { flex: 0 1 45%; border-left: 0; border-top: 1px solid var(--cine-line-strong); padding: 10px 12px; }
   .tc-head .sigil.big, .tc-head .portrait { width: 40px; height: 40px; padding: 6px; }
   .tc-head h1 { font-size: 17px; }
-  .toasts { max-width: calc(100% - 24px); bottom: 56px; }
+  .toasts { left: 8px; right: 56px; bottom: 8px; max-width: none; }
+  .toasts p { padding: 6px 9px; font-size: 11.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  /* The map gets every pixel the turn card doesn't need. */
+  .map-panel { flex: 1 1 auto; min-height: 0; }
+  .turn-card { flex: 0 0 auto; max-height: 38dvh; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); }
+  .tc-head { gap: 8px; margin-bottom: 4px; }
+  .tc-head .sigil.big, .tc-head .portrait { width: 32px; height: 32px; padding: 4px; }
+  .tc-head h1 { font-size: 15px; }
+  .tc-head p { font-size: 11px; }
+  .tc-head .badges:empty, .steps, .fate-mini { display: none; }
+  .step-hint { margin: 2px 0 6px; font-size: 12px; line-height: 1.35; }
+  .battle-button { padding: 7px 10px; }
+  .battle-button span { font-size: 11px; }
+  .end-turn { position: sticky; bottom: 0; z-index: 2; min-height: 42px; box-shadow: 0 -8px 14px #0d0b0fe6; }
+  .goal { flex: none; width: auto; min-width: max-content; }
+  .round-word { display: none; }
+  .statusbar .chip.season { font-size: 11px; padding-inline: 8px; }
+  .waiting { margin: 4px 0; padding: 8px; font-size: 13px; }
+  .goal { order: 0; flex: 1 1 auto; min-width: 0; }
+  .goal-label, .goal-dead, .goal-bar { display: none; }
+  .goal-count { white-space: nowrap; }
+  .statusbar { flex-wrap: nowrap; padding: 5px 8px; }
+  .statusbar .chip, .statusbar button { white-space: nowrap; }
+  .power-box summary { padding: 6px 0; font-size: 12px; }
   .claim-fields { grid-template-columns: 1fr; }
   .drawer { width: 100%; }
   /* Zoom buttons stack in the top corner, as in War of the Ring, so the map's foot stays clear. */

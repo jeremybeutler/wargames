@@ -3794,7 +3794,8 @@ onBeforeUnmount(() => {
 .move-preview-over { color: #e0705a !important; font-weight: 600; }
 @media (max-width: 760px) {
   .game-app { min-height: 0; }
-  .game-topbar { min-height: 53px; gap: 10px; padding: 0 12px; }
+  .game-topbar { min-height: 44px; gap: 10px; padding: 0 12px; }
+  .map-scale-chip { display: none; }
   .game-brand { gap: 7px; }
   .game-brand-mark { width: 30px; height: 30px; font-size: 21px; }
   .game-brand strong { font-size: 14px; }
