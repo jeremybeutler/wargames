@@ -179,8 +179,8 @@ Turn order is shuffled once when the campaign starts and kept every round.
 Map character and city icons tile when locations overlap; select an icon to
 toggle its information. To battle, move onto an enemy party or stronghold, then
 choose **Resolve battle** or **Attack stronghold** in the character panel.
-Starting armies: Hobbits 1, Rohan 2, Fellowship 3, Easterlings 1, Uruk-hai 2, Orcs 3
-(expansion: Elves 2, Ringwraiths 2).
+Starting armies: Hobbits 2, Rohan 3, Fellowship 4, Easterlings 2, Uruk-hai 3, Orcs 4
+(expansion: Elves 3, Ringwraiths 3).
 Battles: each side rolls one die per army unit (a leader with no units left
 still rolls one). The higher total wins and ties go to the defender. The loser
 loses exactly one unit, or falls if it had none left. A party attacks at most

@@ -11,15 +11,15 @@ import TroubleCard from './TroubleCard.vue'
 
 const emit = defineEmits(['open-map-editor', 'open-thrones'])
 const roster = [
-  { id: 'frodo', name: 'Frodo', team: 'Free Peoples', army: 'Hobbits', units: 1, start: 'Hobbiton', initial: 'F' },
-  { id: 'theoden', name: 'Théoden', team: 'Free Peoples', army: 'Riders of Rohan', units: 2, start: 'Edoras', initial: 'T' },
-  { id: 'aragorn', name: 'Aragorn', team: 'Free Peoples', army: 'Fellowship', units: 3, start: 'Rivendell', initial: 'A' },
-  { id: 'khamul', name: 'Khamûl', team: "Sauron's Forces", army: 'Easterlings', units: 1, start: 'Rhûn', initial: 'K' },
-  { id: 'saruman', name: 'Saruman', team: "Sauron's Forces", army: 'Uruk-hai', units: 2, start: 'Isengard', initial: 'Sm' },
-  { id: 'sauron', name: 'Sauron', team: "Sauron's Forces", army: 'Orcs', units: 3, start: 'Barad-dûr', initial: 'S' },
+  { id: 'frodo', name: 'Frodo', team: 'Free Peoples', army: 'Hobbits', units: 2, start: 'Hobbiton', initial: 'F' },
+  { id: 'theoden', name: 'Théoden', team: 'Free Peoples', army: 'Riders of Rohan', units: 3, start: 'Edoras', initial: 'T' },
+  { id: 'aragorn', name: 'Aragorn', team: 'Free Peoples', army: 'Fellowship', units: 4, start: 'Rivendell', initial: 'A' },
+  { id: 'khamul', name: 'Khamûl', team: "Sauron's Forces", army: 'Easterlings', units: 2, start: 'Rhûn', initial: 'K' },
+  { id: 'saruman', name: 'Saruman', team: "Sauron's Forces", army: 'Uruk-hai', units: 3, start: 'Isengard', initial: 'Sm' },
+  { id: 'sauron', name: 'Sauron', team: "Sauron's Forces", army: 'Orcs', units: 4, start: 'Barad-dûr', initial: 'S' },
   // The 8-player expansion
-  { id: 'elves', name: 'Galadriel', team: 'Free Peoples', army: 'Elves', units: 2, start: 'Lothlórien', initial: 'G', expansion: true },
-  { id: 'witchking', name: 'Witch-king', team: "Sauron's Forces", army: 'Ringwraiths', units: 2, start: 'Minas Morgul', initial: 'W', expansion: true },
+  { id: 'elves', name: 'Galadriel', team: 'Free Peoples', army: 'Elves', units: 3, start: 'Lothlórien', initial: 'G', expansion: true },
+  { id: 'witchking', name: 'Witch-king', team: "Sauron's Forces", army: 'Ringwraiths', units: 3, start: 'Minas Morgul', initial: 'W', expansion: true },
 ]
 // Leaders a party may be represented by (first is the default), and their map initials.
 const representatives = {
@@ -87,6 +87,8 @@ function teamColor(side) {
   return side === 'Free Peoples' ? '#8fd0bd' : side ? '#ee9a78' : ''
 }
 const hostRoster = computed(() => roster.filter(party => !party.expansion || playerCount.value === 8))
+const hostTeamUnits = computed(() => hostRoster.value
+  .filter(party => party.team === 'Free Peoples').reduce((sum, party) => sum + party.units, 0))
 const rulesOpen = ref(false)
 // The illustrated walkthrough: shown once to each player when their campaign starts.
 const TUTORIAL_KEY = 'wotr-tutorial-seen'
@@ -2301,7 +2303,7 @@ onBeforeUnmount(() => {
             <strong>{{ party.name }}</strong><span>{{ party.army }} · {{ party.units }}/{{ party.units }} · {{ party.start }}</span>
           </div>
         </div>
-        <p class="host-summary">{{ playerCount }} parties · {{ playerCount }} strongholds · {{ playerCount === 8 ? 8 : 6 }} army units per team</p>
+        <p class="host-summary">{{ playerCount }} parties · {{ playerCount }} strongholds · {{ hostTeamUnits }} army units per team</p>
         <button class="gold-button create-game-button" type="button" :disabled="isSubmitting || !hostName.trim() || !mapPlaces.length" @click="hostGame">
           {{ isSubmitting ? 'Creating lobby…' : 'Create lobby' }}
         </button>
