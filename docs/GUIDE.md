@@ -175,6 +175,10 @@ in mountains or volcanic ground are hidden from the other team and from the
 host's screen; forest and Mount Doom use a coin flip. (The Ring-bearer is an
 exception; see [The Ring's burden](#the-rings-burden).) The character panel
 previews the segment and crossing costs before a move is confirmed.
+To plan a move on your turn, drag your own icon to where you want to go and let
+go, or press **Move** and tap the map. Letting go on a party, a stronghold or
+Mount Doom aims exactly at it; letting go back on your own icon calls it off.
+Nothing moves until you confirm.
 Turn order is shuffled once when the campaign starts and kept every round.
 Map character and city icons tile when locations overlap; select an icon to
 toggle its information. To battle, move onto an enemy party or stronghold, then
@@ -341,8 +345,9 @@ it; the button of that name opens it again, with a link to the full rules. In sh
   a row the castle pays 1 more gold. A castle that changes hands starts again; the
   castle's map card shows how long it has been held and what comes next.
 - **Movement and battle** work as in War of the Ring, with snow, desert, rivers,
-  mountains, forest and Valyria's volcanic ground. Tap the map to plan a march;
-  the bubble shows the cost. Armies sail from port to port, using the whole turn.
+  mountains, forest and Valyria's volcanic ground. Drag your own army to
+  where you want to go, or tap the map, to plan a march; the bubble shows the cost
+  and nothing moves until you confirm. Armies sail from port to port, using the whole turn.
   The Greyjoys sail from any coast, and dragons fly. The Wall can only be crossed
   through a castle you or a partner hold. Attack buttons show your odds.
   Roads and rivers work as in War of the Ring (see [Roads and rivers](#roads-and-rivers)),

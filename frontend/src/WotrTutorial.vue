@@ -23,8 +23,8 @@ const STEPS = [
   },
   {
     scene: 'move', eyebrow: 'Step 1 · Move',
-    title: 'Tap the map to march',
-    text: 'Press Move, then tap where you want to go. The bubble shows the route and its cost. Roads and rivers are quicker, but everyone can see you on them. The wilds are slower, but mountains and forests can hide you.',
+    title: 'Drag your icon to march',
+    text: 'Drag your icon to where you want to go, or press Move and tap the spot, then confirm. The bubble shows the route and its cost. Roads and rivers are quicker, but everyone can see you on them. The wilds are slower, but mountains and forests can hide you.',
     tip: 'If your points run out on a road, you stop partway and can carry on next turn.',
   },
   {

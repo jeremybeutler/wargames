@@ -7,6 +7,7 @@ import { FLANK_REACH, TACTICS, usableTactic } from './tactics.js'
 import QRCode from 'qrcode'
 import TableTalk from './TableTalk.vue'
 import { fromHere, march, pickWay, svgPoints, wildTrack } from './march.js'
+import { useRouteDrag } from './routeDrag.js'
 import TroubleCard from './TroubleCard.vue'
 
 const emit = defineEmits(['open-map-editor', 'open-thrones'])
@@ -969,7 +970,7 @@ function startMove() {
   destination.value = null
   movementPreview.value = null
   // On phones the action dock says this; a banner would only cover the map.
-  if (!isCompact.value) notice.value = 'Tap a destination on the map, then confirm the move.'
+  if (!isCompact.value) notice.value = 'Drag your icon to a destination, or tap one on the map, then confirm the move.'
 }
 
 function cancelMove() {
@@ -1083,7 +1084,36 @@ function startPointerPan(pointerId, point, moved = false) {
   }
 }
 
+// Dragging your own icon plans a march without pressing Move first.
+const { line: routeLine, pressIcon } = useRouteDrag({
+  world: mapWorld,
+  canMove,
+  markers: campaignMapMarkers,
+  origin: () => (ownParty.value && ownParty.value.x !== null ? { x: ownParty.value.x, y: ownParty.value.y } : null),
+  ownIcon: '.map-icon-marker.own .campaign-party-icon',
+  onStart() {
+    clearMovePlan()
+    movementMode.value = true
+    selectedMarkerId.value = ''
+    cameraMoving.value = false
+  },
+  onDrop(target) {
+    movementMode.value = true
+    destination.value = { x: target.x, y: target.y }
+    void updateMovementPreview(destination.value)
+  },
+  onCancel: cancelMove,
+})
+/** Drops the plan so far, and any preview still on its way. */
+function clearMovePlan() {
+  previewRequestId += 1
+  movementPreviewLoading.value = false
+  destination.value = null
+  movementPreview.value = null
+}
+
 function onMapPointerDown(event) {
+  if (!mapPointers.size) pressIcon(event)
   if ((event.pointerType === 'mouse' && event.button !== 0)
       || event.target.closest?.('.map-zoom-controls, .map-icon-marker')) return
   mapPointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
@@ -1948,6 +1978,7 @@ function glideCamera(x, y) {
   glideTimer = window.setTimeout(() => { if (!battleOverlay.value) cameraMoving.value = false }, 950)
 }
 watch(() => [activeParty.value?.id, activeParty.value?.x, activeParty.value?.y], () => {
+  if (routeLine.value) return
   if (tvMode.value) {
     followActiveParty()
     return
@@ -2509,6 +2540,10 @@ onBeforeUnmount(() => {
               </svg>
               <span v-if="movementMode && movementPreview && movementPreview.complete === false" class="way-stop"
                 :style="{ left: `${movementPreview.x}%`, top: `${movementPreview.y}%` }"></span>
+              <svg v-if="routeLine" class="route-drag" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <line class="route-drag-edge" v-bind="routeLine" />
+                <line class="route-drag-line" v-bind="routeLine" />
+              </svg>
               <svg v-if="travelTrails.length" class="travel-trails" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                 <g v-for="trail in travelTrails" :key="`trail:${trail.id}:${trail.start}`" :class="`trail-${trail.team}`" :opacity="trail.opacity">
                   <polyline class="trail-ghost" :points="svgPoints(trail.path)" />
@@ -2524,18 +2559,18 @@ onBeforeUnmount(() => {
               <span v-for="marker in campaignMapMarkers" :key="marker.key" class="map-icon-marker"
                 :class="[`map-icon-${marker.kind}`, { travelling: marker.travelling, selected: selectedMarkerId === marker.key, active: marker.kind === 'party' && marker.party.id === game.activeCharacter, own: marker.kind === 'party' && marker.party.id === game.ownCharacterId }]"
                 :style="marker.style">
-                <button v-if="marker.kind === 'party'" type="button" class="campaign-party-icon"
+                <button v-if="marker.kind === 'party'" type="button" class="campaign-party-icon" :data-marker="marker.key"
                   :class="[partyClass(marker.party), { 'multi-initial': partyInitial(marker.party).length > 1 }]"
                   :aria-expanded="selectedMarkerId === marker.key"
                   :aria-label="`Show ${marker.party.name} information`" @click.stop="toggleMapMarker(marker)">
                   <img v-if="hasPortrait(marker.party.name)" class="portrait" :src="portraitUrl(marker.party.name)" alt="" @error="markPortraitMissing(marker.party.name)" /><template v-else>{{ partyInitial(marker.party) }}</template>
                 </button>
-                <button v-else-if="marker.kind === 'ring-site'" type="button" class="ring-site-icon"
+                <button v-else-if="marker.kind === 'ring-site'" type="button" class="ring-site-icon" :data-marker="marker.key"
                   :aria-expanded="selectedMarkerId === marker.key"
                   aria-label="Show Mount Doom information" @click.stop="toggleMapMarker(marker)">
                   <span aria-hidden="true">⌁</span>
                 </button>
-                <button v-else type="button" class="stronghold-icon" :class="ownerClass(marker.city.owner)"
+                <button v-else type="button" class="stronghold-icon" :class="ownerClass(marker.city.owner)" :data-marker="marker.key"
                   :aria-expanded="selectedMarkerId === marker.key"
                   :aria-label="`Show ${marker.city.name} information, garrison ${marker.city.units ?? 0} of ${marker.city.initialUnits ?? 0}`"
                   @click.stop="toggleMapMarker(marker)">
@@ -2578,7 +2613,7 @@ onBeforeUnmount(() => {
               <button v-if="!tvMode" type="button" class="map-follow" :aria-pressed="following"
                 :title="following ? 'Following each turn: tap to stop' : 'Follow each turn'" @click="toggleFollow">{{ following ? 'Following' : 'Follow' }}</button>
             </div>
-            <div v-if="movementMode" class="map-instruction">Tap map to choose destination</div>
+            <div v-if="movementMode" class="map-instruction">Drag your icon or tap the map</div>
             <span class="map-scale-chip">Map scale · {{ game.mapWidthMiles.toLocaleString() }} mi</span>
             <section v-if="awayRecap && currentView !== 'host'" class="away-recap" aria-label="While you were away" @click.stop @pointerdown.stop @wheel.stop>
               <header><strong>While you were away</strong><button type="button" aria-label="Dismiss" @click="awayRecap = null">×</button></header>
@@ -2632,7 +2667,7 @@ onBeforeUnmount(() => {
                   :disabled="!movementPreview || movementPreview.remaining < -0.0001 || isSubmitting" @click="confirmMove">
                   {{ movementPreview
                     ? `Confirm · ${movementPreview.miles.toFixed(0)} mi · ${movementPreview.movementPoints.toFixed(1)} pts`
-                    : movementPreviewLoading ? 'Calculating…' : 'Tap where to go' }}
+                    : movementPreviewLoading ? 'Calculating…' : 'Drag or tap where to go' }}
                 </button>
                 <button class="action-button" type="button" @click="cancelMove">Cancel</button>
               </template>
@@ -2753,7 +2788,7 @@ onBeforeUnmount(() => {
                 <button class="gold-button" type="button"
                   :disabled="!movementPreview || movementPreview.remaining < -0.0001 || isSubmitting" @click="confirmMove">
                   {{ movementPreview ? `✓　Confirm move · ${movementPreview.movementPoints.toFixed(1)} pts`
-                    : movementPreviewLoading ? 'Calculating…' : 'Click the map to choose a destination' }}
+                    : movementPreviewLoading ? 'Calculating…' : 'Drag your icon or click the map' }}
                 </button>
                 <button class="action-button" type="button" @click="cancelMove">Cancel move</button>
               </template>
@@ -2930,6 +2965,11 @@ onBeforeUnmount(() => {
 /* The rest of a road march that stops partway: where it goes on next turn. */
 .move-ways .way-rest-edge { stroke: #0b0a0d; stroke-width: 6; stroke-dasharray: 5 6; opacity: .7; }
 .move-ways .way-rest { stroke: var(--way); stroke-width: 3; stroke-dasharray: 5 6; }
+/* The line from your party to the pointer while you drag a march. */
+.route-drag { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.route-drag line { vector-effect: non-scaling-stroke; stroke-linecap: round; }
+.route-drag-edge { stroke: var(--cine-void); stroke-width: calc(7px * var(--marker-scale, 1)); }
+.route-drag-line { stroke: var(--cine-gold-hi); stroke-width: calc(3px * var(--marker-scale, 1)); }
 .way-stop { position: absolute; z-index: 2; width: 14px; height: 14px; border: 3px solid #fff; border-radius: 50%; background: #0b0a0d; transform: translate(-50%,-50%) scale(var(--marker-scale, 1)); pointer-events: none; }
 .way-picker { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; }
 .way-picker button { min-height: 48px; padding: 7px 9px; border: 1px solid #5b4b33; border-left: 4px solid var(--way); border-radius: 6px; background: rgba(12,11,14,.85); color: #efe6d2; font-family: inherit; text-align: left; cursor: pointer; }
