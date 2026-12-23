@@ -587,6 +587,7 @@ const { line: routeLine, pressIcon } = useRouteDrag({
   markers,
   origin: () => (own.value && own.value.x !== null ? { x: own.value.x, y: own.value.y } : null),
   ownIcon: '.marker.mine .army-token',
+  controls: '.zoom-controls, .toasts, .marker-info, .move-bubble',
   onStart() {
     previewRequest += 1
     cancelMove()
@@ -601,13 +602,14 @@ const { line: routeLine, pressIcon } = useRouteDrag({
   onCancel: cancelMove,
 })
 function onPointerDown(event) {
-  if (!pointers.size) pressIcon(event)
+  const onOwnIcon = !pointers.size && pressIcon(event)
   if ((event.pointerType === 'mouse' && event.button !== 0) || event.target.closest?.('.zoom-controls, .marker, .marker-info, .move-bubble, .toasts')) return
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
   gesturing.value = true
   try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* pointer already gone */ }
   if (pointers.size === 1) {
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, pan: { ...mapPan.value }, moved: false }
+    // A finger just beside your army drags the army, not the map; a second finger can still pinch.
+    if (!onOwnIcon) drag = { id: event.pointerId, x: event.clientX, y: event.clientY, pan: { ...mapPan.value }, moved: false }
   } else if (pointers.size === 2) {
     const [a, b] = [...pointers.values()]
     pinch = { distance: Math.hypot(a.x - b.x, a.y - b.y), center: stageOffset((a.x + b.x) / 2, (a.y + b.y) / 2), zoom: mapZoom.value, pan: { ...mapPan.value } }

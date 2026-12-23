@@ -177,7 +177,8 @@ exception; see [The Ring's burden](#the-rings-burden).) The character panel
 previews the segment and crossing costs before a move is confirmed.
 To plan a move on your turn, drag your own icon to where you want to go and let
 go, or press **Move** and tap the map. Letting go on a party, a stronghold or
-Mount Doom aims exactly at it; letting go back on your own icon calls it off.
+Mount Doom aims exactly at it; letting go on your own icon or off the map calls
+it off.
 Nothing moves until you confirm.
 Turn order is shuffled once when the campaign starts and kept every round.
 Map character and city icons tile when locations overlap; select an icon to

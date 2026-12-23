@@ -1091,6 +1091,7 @@ const { line: routeLine, pressIcon } = useRouteDrag({
   markers: campaignMapMarkers,
   origin: () => (ownParty.value && ownParty.value.x !== null ? { x: ownParty.value.x, y: ownParty.value.y } : null),
   ownIcon: '.map-icon-marker.own .campaign-party-icon',
+  controls: '.map-zoom-controls, .away-recap, .map-marker-info',
   onStart() {
     clearMovePlan()
     movementMode.value = true
@@ -1113,7 +1114,7 @@ function clearMovePlan() {
 }
 
 function onMapPointerDown(event) {
-  if (!mapPointers.size) pressIcon(event)
+  const onOwnIcon = !mapPointers.size && pressIcon(event)
   if ((event.pointerType === 'mouse' && event.button !== 0)
       || event.target.closest?.('.map-zoom-controls, .map-icon-marker')) return
   mapPointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
@@ -1124,7 +1125,8 @@ function onMapPointerDown(event) {
     // The pointer may already be gone; panning still works without capture.
   }
   if (mapPointers.size === 1) {
-    startPointerPan(event.pointerId, { x: event.clientX, y: event.clientY })
+    // A finger just beside your icon drags the icon, not the map; a second finger can still pinch.
+    if (!onOwnIcon) startPointerPan(event.pointerId, { x: event.clientX, y: event.clientY })
   } else if (mapPointers.size === 2) {
     const { distance, center } = pinchGeometry()
     mapPinch = { distance, center, zoom: mapZoom.value, pan: { ...mapPan.value } }
