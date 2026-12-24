@@ -89,7 +89,7 @@ files on restart). `Dockerfile` builds the whole game into one image and
    - `DATABASE_PASSWORD` = `<password>`
 4. Wait for the first build (several minutes), then open the
    `https://….onrender.com` link. The address comes from `name` in
-   `render.yaml` (`wargames` → `wargames.onrender.com`, plus a few
+   `render.yaml` (`wargames` → `wargames-adqa.onrender.com`, plus a few
    random characters if that name is taken), so change it before the first
    deploy. You can also add your own domain under **Settings → Custom Domains**.
 
@@ -550,7 +550,7 @@ script first saves the game's current strokes to `terrain/backups/` and
 prints the command to undo:
 
 ```powershell
-.\scripts\import-terrain.ps1 -Url https://wargames.onrender.com
+.\scripts\import-terrain.ps1 -Url https://wargames-adqa.onrender.com
 ```
 
 `-Append` adds strokes instead of replacing them; `-File` imports another
@@ -631,3 +631,9 @@ The downloader requests the exact extensionless `z/x/y` tile paths visible in th
 ```sh
 python scripts/download_map_assets.py
 ```
+
+### Keeping your seat and finishing journeys
+
+Open Seat to create and copy a private recovery code. Save it with the game code. Rejoin on any device with both codes. Recovery signs the old browser out. The host can release a lost seat. Temporary outages retry after 2, 4, 8 and then 15 seconds. After 16 failed attempts per minute the server limits unauthenticated lookups by address and game. It uses the direct peer unless an operator verifies the proxy chain and sets the JVM property game.trustedProxyHops to its length (counted from the right).
+
+In new Ring games taps within 0.9% of map width favor strongholds, then visible parties. On a long road or river march the gold point marks this turn’s stop and the white ring marks the goal. Remaining miles are straight-line estimates. Continue prepares another move for confirmation.

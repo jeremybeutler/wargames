@@ -133,6 +133,7 @@ public class GameSessionController {
         Room room = new Room();
         room.code = code;
         room.status = "lobby";
+        room.rulesVersion = 1;
         String hostSecret = SeatSessions.newSecret();
         room.hostTokenHash = SeatSessions.hash(hostSecret);
         room.hostName = playerName;
@@ -161,6 +162,72 @@ public class GameSessionController {
         save(room);
         SeatSessions.issue(http, response, room.code, SeatSessions.HOST_SEAT, hostSecret);
         return view(room, SeatSessions.HOST_SEAT);
+    }
+
+    @PostMapping("/{code}/recovery")
+    @Transactional
+    public java.util.Map<String,String> issueCode(@PathVariable String code, HttpServletRequest http) {
+        Room room = loadRoom(code);
+        String recovery = room.access.issue(authenticate(room, http));
+        save(room);
+        return java.util.Map.of("recovery", recovery);
+    }
+
+    record Recovery(String recovery, String seat, String name) {}
+
+    @PostMapping("/{code}/recover")
+    @Transactional
+    public java.util.Map<String,String> recover(@PathVariable String code, @RequestBody Recovery body,
+            HttpServletRequest http, HttpServletResponse response) {
+        Room room = loadRoom(code);
+        String seat = room.access.recover(body.recovery());
+        String secret = SeatSessions.newSecret();
+        if ("host".equals(seat)) room.hostTokenHash = SeatSessions.hash(secret);
+        else {
+            Party player = room.parties.stream().filter(h -> h.id.equals(seat)).findFirst().orElseThrow();
+            player.playerTokenHash = SeatSessions.hash(secret);
+        }
+        save(room);
+        SeatSessions.issue(http, response, room.code, seat, secret);
+        return java.util.Map.of("seat", seat);
+    }
+
+    @GetMapping("/{code}/open")
+    @Transactional(readOnly = true)
+    public List<String> openSeats(@PathVariable String code) {
+        Room room = loadRoom(code);
+        if (!"campaign".equals(room.status)) return List.of();
+        return room.parties.stream().filter(h -> h.alive && h.playerTokenHash == null && h.bot == null)
+            .map(h -> h.id).toList();
+    }
+
+    @PostMapping("/{code}/claim")
+    @Transactional
+    public java.util.Map<String,String> claim(@PathVariable String code, @RequestBody Recovery body,
+            HttpServletRequest http, HttpServletResponse response) {
+        Room room = loadRoom(code);
+        if (!openSeats(code).contains(body.seat())) throw conflict("That seat is unavailable.");
+        Party player = room.parties.stream().filter(h -> h.id.equals(body.seat())).findFirst().orElseThrow();
+        String secret = SeatSessions.newSecret();
+        player.playerTokenHash = SeatSessions.hash(secret);
+        player.playerName = cleanName(body.name());
+        room.events.add(player.playerName + " took over " + player.name + ".");
+        save(room);
+        SeatSessions.issue(http, response, room.code, player.id, secret);
+        return java.util.Map.of("seat", player.id);
+    }
+
+    @PostMapping("/{code}/release")
+    @Transactional
+    public void release(@PathVariable String code, @RequestBody Recovery body, HttpServletRequest http) {
+        Room room = loadRoom(code);
+        if (!"host".equals(authenticate(room, http))) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        Party player = room.parties.stream().filter(h -> h.id.equals(body.seat()) && h.playerTokenHash != null)
+            .findFirst().orElseThrow(() -> conflict("Choose a human player."));
+        player.playerTokenHash = null;
+        player.playerName = null;
+        room.access.hashes.remove(player.id);
+        save(room);
     }
 
     @GetMapping("/{code}")
@@ -323,7 +390,7 @@ public class GameSessionController {
         String seat = authenticate(room, http);
         Party mover = activeParty(room, seat, request.characterId());
         validateDestination(request.x(), request.y());
-        double[] target = snapToMountDoom(room, request.x(), request.y());
+        double[] target = snap(room, mover, request.x(), request.y());
         List<TerrainRegion> regions = regions();
         MovementPathCalculator.Result result = calculateMove(room, mover, target[0], target[1], regions);
         List<WayOptionView> ways = new ArrayList<>();
@@ -369,7 +436,7 @@ public class GameSessionController {
     private void applyMove(Room room, Party mover, double x, double y, String way) {
         if (mover.moved) throw conflict("This party has already moved this turn.");
         if (mover.attacked) throw conflict("A party cannot move after attacking.");
-        double[] target = snapToMountDoom(room, x, y);
+        double[] target = snap(room, mover, x, y);
         List<TerrainRegion> regions = regions();
         if (way != null && !WILDS.equals(way)) {
             TravelNetwork.Kind kind = Arrays.stream(TravelNetwork.Kind.values())
@@ -389,6 +456,7 @@ public class GameSessionController {
         mover.x = target[0];
         mover.y = target[1];
         mover.march = null;
+        room.access.stops.remove(mover.id);
         mover.onWay = false;
         mover.moved = true;
         mover.movementRemaining = Math.max(0, mover.movementRemaining - movement.movementPoints());
@@ -416,6 +484,7 @@ public class GameSessionController {
     /** Sets out on a road or river: one die, and on a 1 the party's own trouble stops it partway. */
     static void takeWay(Room room, Party mover, TravelNetwork.Journey journey, Ground ground, IntSupplier d6) {
         if (d6.getAsInt() > 1) {
+            room.access.march(mover.id, journey, false);
             travelled(room, mover, journey, ground.at(journey.end()[0], journey.end()[1]));
             makeContact(room, mover);
             advanceIfNoActions(room);
@@ -426,6 +495,7 @@ public class GameSessionController {
         TravelNetwork.Journey made = interrupted.made();
         travelled(room, mover, made, ground.at(made.end()[0], made.end()[1]));
         mover.trouble = interrupted.trouble();
+        room.access.march(mover.id, journey, true);
         if (!mover.hidden) room.events.add("Trouble on the " + made.name() + " for " + mover.name + ": " + mover.trouble.title + ".");
     }
 
@@ -436,6 +506,7 @@ public class GameSessionController {
         party.trouble = null;
         if (pressOn) {
             double[] end = trouble.end();
+            room.access.pressed(party.id, end[0], end[1]);
             party.x = end[0];
             party.y = end[1];
             party.terrain = ground.at(end[0], end[1]);
@@ -912,7 +983,7 @@ public class GameSessionController {
         return new WarBot.Actions() {
             @Override
             public double cost(Room r, Party party, double x, double y) {
-                double[] target = snapToMountDoom(r, x, y);
+                double[] target = snap(r, party, x, y);
                 return MovementPathCalculator.calculate(party.x, party.y, target[0], target[1], r.mapWidthMiles,
                     r.mountDoomX, r.mountDoomY, regions).movementPoints();
             }
@@ -1193,6 +1264,32 @@ public class GameSessionController {
         return mapDistance(party.x, party.y, room.mountDoomX, room.mountDoomY) <= MOUNT_DOOM_REACH;
     }
 
+    static final double SNAP_REACH = 0.9;
+
+    static double[] snap(Room room, Party mover, double x, double y) {
+        if (room.rulesVersion == 0 || mapDistance(x, y, room.mountDoomX, room.mountDoomY) <= MOUNT_DOOM_REACH)
+            return snapToMountDoom(room, x, y);
+        double best = SNAP_REACH + 1e-10;
+        double[] result = null;
+        for (Objective city : room.objectives) {
+            double d = mapDistance(x, y, city.x, city.y);
+            if (d <= best) {
+                result = new double[]{city.x, city.y};
+                best = d;
+            }
+        }
+        if (result != null) return result;
+        for (Party party : room.parties) {
+            if (party == mover || !party.alive || (party.hidden && !party.team.equals(mover.team))) continue;
+            double d = mapDistance(x, y, party.x, party.y);
+            if (d <= best) {
+                result = new double[]{party.x, party.y};
+                best = d;
+            }
+        }
+        return result == null ? new double[]{x,y} : result;
+    }
+
     /** Destinations on Mount Doom's slopes land on the summit itself, so parties meet there. */
     static double[] snapToMountDoom(Room room, double x, double y) {
         return mapDistance(x, y, room.mountDoomX, room.mountDoomY) <= MOUNT_DOOM_REACH
@@ -1450,7 +1547,8 @@ public class GameSessionController {
             room.corruption, BURDEN_MAX, room.eyeAlert,
             room.chronicle.stream().map(entry -> new ChronicleView(entry.round, entry.text,
                 "ai".equals(entry.source), entry.last)).toList(),
-            HEROES);
+            HEROES, room.rulesVersion,
+            ownParty == null ? null : room.access.stops.get(ownParty.id));
     }
 
     private static final List<HeroView> HEROES = Heroes.BY_LEADER.keySet().stream()
@@ -1687,11 +1785,13 @@ public class GameSessionController {
                             String ownCharacterId, String hostName, String createdAt,
                             double mountDoomX, double mountDoomY, double mountDoomReach,
                             BattleLog lastBattle, String chatMode, int corruption, int burdenMax,
-                            EyeAlert eyeAlert, List<ChronicleView> chronicle, List<HeroView> heroes) {}
+                            EyeAlert eyeAlert, List<ChronicleView> chronicle, List<HeroView> heroes, int rulesVersion, GameAccess.Stop stop) {}
 
     // ignoreUnknown keeps rooms saved with the retired ringInterceptionDefenderId field loadable.
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Room {
+        public int rulesVersion;
+        public GameAccess access = new GameAccess();
         public String code;
         public String status;
         /** SHA-256 of the host's seat secret. */

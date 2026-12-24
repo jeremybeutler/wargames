@@ -1,4 +1,11 @@
 <script setup>
+import SeatMenu from '../SeatMenu.vue'
+import { usePolling, shortfall } from '../poll'
+const seatMenu = ref(null)
+const { rejoin, reconnecting, startPolling, stopPolling } = usePolling(refresh)
+function continueMarch(point) {
+  chooseDestination({x:point.x, y:point.y})
+}
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { HOUSES, houseColor, houseInk, isDead, sigil, PLACE_KINDS_WITH_LABELS } from './houses.js'
 import TableTalk from '../TableTalk.vue'
@@ -60,7 +67,6 @@ const battleShown = ref(null)
 const battlePhase = ref('done')
 const battleFaces = ref({ attacker: [], defender: [] })
 const toasts = ref([])
-let pollTimer = null
 let previewRequest = 0
 let seenFate = 0
 let seenBattle = 0
@@ -663,12 +669,12 @@ async function loadTiles() {
 // ------------------------------------------------------------------ API
 async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(seat.value ? { 'X-Game-Seat': seat.value } : {}), ...(options.headers || {}) }
-  const response = await fetch(path, { ...options, headers })
+  const response = await fetch(path, { signal:AbortSignal.timeout(15000), ...options, headers })
   const type = response.headers.get('content-type') || ''
   const payload = type.includes('json') ? await response.json() : await response.text()
   if (!response.ok) {
     const message = payload && typeof payload === 'object' ? payload.message || payload.error : payload
-    throw new Error(message || `Request failed (${response.status})`)
+    throw Object.assign(new Error(message || `Request failed (${response.status})`), {status:response.status})
   }
   return payload
 }
@@ -775,29 +781,12 @@ function dismissToast(id) {
   toasts.value = toasts.value.filter(toast => toast.id !== id)
 }
 
-async function refresh() {
-  // Before a house is claimed the lobby is public, so the house picker keeps refreshing too.
-  if (!code.value || (!seat.value && view.value !== 'seat')) return
-  try {
-    show(await api(`${API}/${encodeURIComponent(code.value)}`))
-  } catch (problem) {
-    error.value = problem.message
-    stopPolling()
-  }
-}
-function startPolling() {
-  stopPolling()
-  let inFlight = false
-  pollTimer = window.setInterval(async () => {
-    if (inFlight || busy.value) return
-    inFlight = true
-    await refresh()
-    inFlight = false
-  }, 2000)
-}
-function stopPolling() {
-  if (pollTimer) window.clearInterval(pollTimer)
-  pollTimer = null
+async function refresh(valid) {
+  if (!code.value || busy.value) return
+  const result = await api(API+'/'+encodeURIComponent(code.value))
+  if (!valid() || busy.value) return
+  if (!game.value && seat.value) remember(result)
+  show(result)
 }
 
 function hostGame() {
@@ -817,8 +806,9 @@ function findGame() {
   return run(async () => {
     const wanted = joinCode.value.trim().toUpperCase()
     seat.value = ''
-    const found = await api(`${API}/${encodeURIComponent(wanted)}`)
-    if (found.status !== 'lobby') throw new Error('This game has already started. Resume it from the device you joined with.')
+    code.value = wanted
+    const found = await api(API+'/'+encodeURIComponent(wanted)).catch(e => { if(e.status!==403) throw e; return {} })
+    if (found.status !== 'lobby') return seatMenu.value.open()
     game.value = found
     code.value = found.code
     view.value = 'seat'
@@ -844,13 +834,9 @@ function joinHouse() {
 }
 
 function resume(item) {
-  return run(async () => {
-    seat.value = item.seatId
-    code.value = item.code
-    show(await api(`${API}/${encodeURIComponent(item.code)}`))
-    remember(game.value)
-    startPolling()
-  })
+  seat.value = item.seatId
+  code.value = item.code
+  return startPolling(true)
 }
 
 function forget(item) {
@@ -905,7 +891,7 @@ function wayNote(way) {
   if (way.remaining < -0.0001) return 'Too far this turn'
   const points = `${way.movementPoints.toFixed(1)} pts`
   if (way.way === 'wilds') return points
-  return `${points}${way.complete ? '' : ', stops partway'} · seen by all · 1 in 6 risk`
+  return `${points}${way.complete ? '' : shortfall(game.value,way)} · seen by all · 1 in 6 risk`
 }
 function wayTrack(way) {
   return way.way === 'wilds' ? wildTrack(way.path[0], way.path[way.path.length - 1], MAP_RATIO) : way.path
@@ -1115,6 +1101,8 @@ onBeforeUnmount(() => {
           : view === 'game' ? (over ? 'THE GAME IS OVER' : isMyTurn ? 'YOUR TURN' : `${(active?.name || '').toUpperCase()}'S TURN`) : 'WESTEROS & ESSOS' }}
       </div>
       <div class="topbar-actions">
+        <SeatMenu ref="seatMenu" :game="game" :seat="seat" :code="code || joinCode" kind="thrones"
+          :offline="reconnecting" :lost="rejoin" :player="own" :can-move="canMove" @continue="continueMarch" />
         <button class="ghost-button sound-button" type="button" :aria-pressed="soundOn"
           :aria-label="soundOn ? 'Mute sound effects' : 'Turn on sound effects'" :title="soundOn ? 'Sound effects on' : 'Sound effects off'"
           @click="toggleSound">{{ soundOn ? '🔊' : '🔇' }}</button>
@@ -1407,6 +1395,13 @@ onBeforeUnmount(() => {
                   <polyline class="way-line" :points="svgPoints(wayTrack(way))" />
                 </g>
               </svg>
+              <svg v-if="game.stop || chosenWay?.complete === false" class="travel-trails" viewBox="0 0 100 100" preserveAspectRatio="none" style="pointer-events:none">
+                <template v-if="chosenWay?.complete === false">
+                  <circle :cx="chosenWay.x" :cy="chosenWay.y" r=".7" fill="#fc4"/>
+                  <circle :cx="chosenWay.wholePath.at(-1)[0]" :cy="chosenWay.wholePath.at(-1)[1]" r=".8" stroke="white" stroke-width=".2" fill="none"/>
+                </template>
+                <circle v-else :cx="game.stop.x" :cy="game.stop.y" r=".8" stroke="white" stroke-width=".2" fill="none"/>
+              </svg>
               <svg v-if="travelTrails.length" class="travel-trails" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                 <g v-for="trail in travelTrails" :key="`${trail.id}:${trail.start}`" :opacity="trail.opacity" :style="{ '--trail': trail.color }">
                   <polyline class="trail-ghost" :points="svgPoints(trail.path)" />
@@ -1466,7 +1461,7 @@ onBeforeUnmount(() => {
                   <span :class="{ 'bad-text': moveCost.remaining < 0 }">{{ moveCost.movementPoints.toFixed(1) }} of {{ own.movementRemaining.toFixed(1) }} points · {{ moveCost.miles.toFixed(0) }} miles</span>
                   <span v-if="moveCost.remaining < 0" class="bad-text">Too far for this turn.</span>
                   <div class="bubble-buttons">
-                    <button class="gold-button small" type="button" :disabled="busy || !previewOk" @click="confirmMove">{{ modeLabel[preview.mode] || 'March' }}</button>
+                    <button class="gold-button small" type="button" :disabled="busy || !previewOk" @click="confirmMove">{{ chosenWay?.complete === false ? 'March partway' : modeLabel[preview.mode] || 'March' }}</button>
                     <button class="action-button small" type="button" @click="cancelMove">Cancel</button>
                   </div>
                 </template>
@@ -1527,7 +1522,7 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
                 <span>{{ chosenWay && chosenWay.way !== 'wilds' ? chosenWay.name : modeLabel[preview.mode] || 'March' }}{{ destinationName ? ` to ${destinationName}` : '' }} · {{ moveCost.movementPoints.toFixed(1) }} of {{ own.movementRemaining.toFixed(1) }} points</span>
-                <button class="gold-button" type="button" :disabled="busy || !previewOk" @click="confirmMove">{{ modeLabel[preview.mode] || 'March' }}</button>
+                <button class="gold-button" type="button" :disabled="busy || !previewOk" @click="confirmMove">{{ chosenWay?.complete === false ? 'March partway' : modeLabel[preview.mode] || 'March' }}</button>
               </div>
 
               <TacticPicker v-if="attackTargets.length" v-model="tactic" :against-walls="attackTargets.every(target => target.kind === 'castle')"

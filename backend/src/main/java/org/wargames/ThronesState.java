@@ -10,6 +10,8 @@ final class ThronesState {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Room {
+        public int rulesVersion;
+        public GameAccess access = new GameAccess();
         public String code;
         /** lobby, campaign or over. */
         public String status = "lobby";

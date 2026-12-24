@@ -1,4 +1,11 @@
 <script setup>
+import SeatMenu from './SeatMenu.vue'
+import { usePolling, shortfall } from './poll'
+const seatMenu = ref(null)
+const { rejoin, reconnecting, startPolling, stopPolling } = usePolling(refresh)
+function continueMarch(point) {
+  startMove(); destination.value = point; updateMovementPreview(point)
+}
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { playSound, soundOn, toggleSound, unlockAudio } from './sounds.js'
 import TacticPicker from './TacticPicker.vue'
@@ -151,8 +158,6 @@ function onCompactChange(event) {
   isCompact.value = event.matches
   if (!event.matches) mobileDetailsOpen.value = false
 }
-let pollTimer = null
-let pollInFlight = false
 let previewRequestId = 0
 let mapPointer = null
 let mapPinch = null
@@ -593,14 +598,14 @@ function tileMapMarkers(markers) {
 
 async function apiRequest(url, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) }
-  const response = await fetch(url, { ...options, headers })
+  const response = await fetch(url, { signal:AbortSignal.timeout(15000), ...options, headers })
   const contentType = response.headers.get('content-type') || ''
   const payload = contentType.includes('json') ? await response.json() : await response.text()
   if (!response.ok) {
     const message = payload && typeof payload === 'object'
       ? payload.message || payload.error || payload.detail
       : payload
-    throw new Error(message || `Request failed (${response.status})`)
+    throw Object.assign(new Error(message || `Request failed (${response.status})`), {status:response.status})
   }
   return payload
 }
@@ -777,8 +782,8 @@ async function findGame() {
       emit('open-thrones', wanted)
       return
     }
-    const room = await apiRequest(`/api/games/${encodeURIComponent(wanted)}`)
-    if (room.status !== 'lobby') throw new Error('This campaign has already started.')
+    const room = await apiRequest(`/api/games/${encodeURIComponent(wanted)}`).catch(e => { if(e.status!==403) throw e; return {} })
+    if (room.status !== "lobby") return seatMenu.value.open()
     game.value = room
     code.value = room.code
     currentView.value = 'seat'
@@ -813,37 +818,18 @@ async function joinSeat() {
   }
 }
 
-async function refreshGame() {
-  if (!code.value || !currentSeat.value) return
-  try {
-    const response = await apiRequest(`/api/games/${encodeURIComponent(code.value)}`, {
-      headers: gameHeaders(),
-    })
-    game.value = response
-    if (response.status === 'campaign' && !['campaign', 'character'].includes(currentView.value)) {
-      currentView.value = defaultCampaignView(response)
-    }
-    if (response.status === 'lobby') currentView.value = 'lobby'
-  } catch (requestError) {
-    error.value = requestError.message
-    stopPolling()
+async function refresh(valid) {
+  if (!code.value || !currentSeat.value || isSubmitting.value) return
+  const response = await apiRequest('/api/games/'+encodeURIComponent(code.value), { headers:gameHeaders() })
+  if (!valid() || isSubmitting.value) return
+  if (!game.value) rememberGameSession(response)
+  game.value = response
+  if (response.status === 'campaign' && !['campaign','character'].includes(currentView.value)) {
+    currentView.value = defaultCampaignView(response)
   }
+  if (response.status === 'lobby') currentView.value = 'lobby'
 }
-
-function beginPolling() {
-  stopPolling()
-  pollTimer = window.setInterval(async () => {
-    if (pollInFlight) return
-    pollInFlight = true
-    await refreshGame()
-    pollInFlight = false
-  }, 2000)
-}
-
-function stopPolling() {
-  if (pollTimer) window.clearInterval(pollTimer)
-  pollTimer = null
-}
+const beginPolling = startPolling
 
 // The host can seat bots in the lobby: one seat at a time, or every open seat at once.
 // AI bots are offered only when the server has an API key for them.
@@ -962,7 +948,7 @@ function wayNote(way) {
   if (way.remaining < -0.0001) return 'Too far this turn'
   const points = `${way.movementPoints.toFixed(1)} pts`
   if (way.way === 'wilds') return points
-  return `${points}${way.complete ? '' : ', stops partway'} · seen by all · 1 in 6 risk`
+  return `${points}${way.complete ? '' : shortfall(game.value,way)} · seen by all · 1 in 6 risk`
 }
 
 function startMove() {
@@ -1259,14 +1245,9 @@ async function copyJoinLink() {
 }
 
 async function openSeat(gameCode, seatId) {
-  const response = await apiRequest(`/api/games/${encodeURIComponent(gameCode)}`, {
-    headers: gameHeaders(seatId),
-  })
   code.value = gameCode
-  game.value = response
-  rememberGameSession(response)
-  currentView.value = response.status === 'campaign' ? defaultCampaignView(response) : 'lobby'
-  beginPolling()
+  currentSeat.value = seatId
+  return startPolling(true)
 }
 
 async function resumeSavedSession(session) {
@@ -2008,6 +1989,8 @@ onBeforeUnmount(() => {
         {{ currentView === 'host' ? 'HOST SETUP' : currentView === 'seat' ? 'JOIN CAMPAIGN' : currentView === 'lobby' ? 'GAME LOBBY' : currentView === 'character' ? `${ownParty?.name || 'CHARACTER'} · ${isMyTurn ? 'YOUR TURN' : 'WAITING'}` : currentView === 'campaign' ? 'CAMPAIGN' : currentView === 'home' ? 'CHOOSE CAMPAIGN' : 'JOIN GAME' }}
       </div>
       <div class="game-topbar-actions">
+        <SeatMenu ref="seatMenu" :game="game" :seat="currentSeat" :code="code || joinCode" kind="games"
+          :offline="reconnecting" :lost="rejoin" :player="ownParty" :can-move="canMove" @continue="continueMarch" />
         <span v-if="game" class="game-status"><i></i>{{ game.status === 'lobby' ? 'WAITING' : `ROUND ${game.round}` }}</span>
         <nav v-if="game?.status === 'campaign' && !isHost" class="game-view-switcher" aria-label="Campaign views">
           <button type="button" :class="{ selected: currentView === 'character' }" @click="currentView = 'character'">My character</button>
@@ -2511,6 +2494,13 @@ onBeforeUnmount(() => {
               </svg>
               <span v-if="movementMode && movementPreview && movementPreview.complete === false" class="way-stop"
                 :style="{ left: `${movementPreview.x}%`, top: `${movementPreview.y}%` }"></span>
+              <svg v-if="game.stop || movementPreview?.complete === false" class="travel-trails" viewBox="0 0 100 100" preserveAspectRatio="none" style="pointer-events:none">
+                <template v-if="movementPreview?.complete === false">
+                  <circle :cx="movementPreview.x" :cy="movementPreview.y" r=".7" fill="#fc4"/>
+                  <circle :cx="movementPreview.wholePath.at(-1)[0]" :cy="movementPreview.wholePath.at(-1)[1]" r=".8" stroke="white" stroke-width=".2" fill="none"/>
+                </template>
+                <circle v-else :cx="game.stop.x" :cy="game.stop.y" r=".8" stroke="white" stroke-width=".2" fill="none"/>
+              </svg>
               <svg v-if="travelTrails.length" class="travel-trails" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                 <g v-for="trail in travelTrails" :key="`trail:${trail.id}:${trail.start}`" :class="`trail-${trail.team}`" :opacity="trail.opacity">
                   <polyline class="trail-ghost" :points="svgPoints(trail.path)" />
@@ -2631,8 +2621,7 @@ onBeforeUnmount(() => {
             <div v-else-if="isMyTurn && !game.winner" class="dock-actions">
               <template v-if="movementMode">
                 <button class="gold-button" type="button"
-                  :disabled="!movementPreview || movementPreview.remaining < -0.0001 || isSubmitting" @click="confirmMove">
-                  {{ movementPreview
+                  :disabled="!movementPreview || movementPreview.remaining < -0.0001 || isSubmitting" @click="confirmMove">{{ movementPreview?.complete === false ? 'March partway' : movementPreview
                     ? `Confirm · ${movementPreview.miles.toFixed(0)} mi · ${movementPreview.movementPoints.toFixed(1)} pts`
                     : movementPreviewLoading ? 'Calculating…' : 'Tap where to go' }}
                 </button>
@@ -2753,8 +2742,7 @@ onBeforeUnmount(() => {
               <button v-if="!movementMode" class="gold-button" type="button" :disabled="!canMove || isSubmitting" @click="startMove">➜　Move</button>
               <template v-else>
                 <button class="gold-button" type="button"
-                  :disabled="!movementPreview || movementPreview.remaining < -0.0001 || isSubmitting" @click="confirmMove">
-                  {{ movementPreview ? `✓　Confirm move · ${movementPreview.movementPoints.toFixed(1)} pts`
+                  :disabled="!movementPreview || movementPreview.remaining < -0.0001 || isSubmitting" @click="confirmMove">{{ movementPreview?.complete === false ? 'March partway' : movementPreview ? `✓　Confirm move · ${movementPreview.movementPoints.toFixed(1)} pts`
                     : movementPreviewLoading ? 'Calculating…' : 'Click the map to choose a destination' }}
                 </button>
                 <button class="action-button" type="button" @click="cancelMove">Cancel move</button>

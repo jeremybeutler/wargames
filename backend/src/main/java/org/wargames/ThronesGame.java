@@ -296,6 +296,7 @@ final class ThronesGame {
         if (journey == null) throw new RuleException("No " + kind.key() + " helps on that journey.");
         boolean startedHidden = mover.hidden;
         if (d6.getAsInt() > 1) {
+            room.access.march(mover.id, journey, false);
             travelled(room, mover, journey, startedHidden);
             arrive(room, mover);
             return;
@@ -304,6 +305,7 @@ final class ThronesGame {
             mover.units, false, random);
         travelled(room, mover, interrupted.made(), startedHidden);
         mover.trouble = interrupted.trouble();
+        room.access.march(mover.id, journey, true);
         room.events.add("Trouble on the " + journey.name() + " for " + mover.leader + ": " + mover.trouble.title + ".");
     }
 
@@ -331,6 +333,7 @@ final class ThronesGame {
         house.trouble = null;
         if (pressOn) {
             double[] end = trouble.end();
+            room.access.pressed(house.id, end[0], end[1]);
             house.wallFrom = checkWall(room, house, end[0], end[1]);
             house.x = end[0];
             house.y = end[1];
@@ -374,6 +377,7 @@ final class ThronesGame {
         mover.terrain = plan.destinationTerrain();
         mover.hidden = mover.visibleUntilRound < room.round && concealedIn(mover.terrain);
         mover.march = null;
+        room.access.stops.remove(mover.id);
         mover.onWay = false;
         if (arrive(room, mover)) return;
         if (!mover.hidden) {

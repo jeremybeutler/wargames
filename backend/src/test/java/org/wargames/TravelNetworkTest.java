@@ -108,6 +108,15 @@ class TravelNetworkTest {
         Journey part = network.within(whole, 12);
 
         assertFalse(part.complete());
+        GameAccess access = new GameAccess();
+        access.march("a", part, false);
+        assertEquals(90, access.stops.get("a").x(), .001);
+        access.march("a", part, true);
+        assertTrue(access.stops.get("a").trouble());
+        access.pressed("a", 34, 50);
+        assertFalse(access.stops.get("a").trouble());
+        access.pressed("a", 90, 50);
+        assertTrue(access.stops.isEmpty());
         assertEquals(12, part.movementPoints(), 0.01);
         assertEquals(34, part.end()[0], 0.05);
         assertSame(whole, network.within(whole, 40));

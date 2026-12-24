@@ -28,7 +28,12 @@ public class BotScheduler {
     /** Up to this much extra, chosen at random, so bots don't move with a metronome's rhythm. */
     static final long TURN_JITTER_MS = 1600;
     private static final Logger LOG = LoggerFactory.getLogger(BotScheduler.class);
-    private static final Map<String, ReentrantLock> LOCKS = new ConcurrentHashMap<>();
+    private static final ReentrantLock[] LOCKS = java.util.stream.Stream.generate(ReentrantLock::new)
+        .limit(512).toArray(ReentrantLock[]::new);
+
+    static ReentrantLock lockFor(String code) {
+        return LOCKS[Math.floorMod(code.toUpperCase(java.util.Locale.ROOT).hashCode(), LOCKS.length)];
+    }
 
     /**
      * Extra pause after a battle: screens first finish the attacker's march, then play the battle
@@ -80,7 +85,7 @@ public class BotScheduler {
 
     /** Runs {@code work} while holding this game's lock. The work must save before returning. */
     static <T> T withLock(String code, Supplier<T> work) {
-        ReentrantLock lock = LOCKS.computeIfAbsent(code, ignored -> new ReentrantLock());
+        ReentrantLock lock = lockFor(code);
         lock.lock();
         try {
             return work.get();
