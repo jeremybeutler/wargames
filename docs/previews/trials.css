@@ -1,0 +1,94 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;--gold:#f0cc87;--ink:#11161c;--line:#4d4437;--blue:#83def4;--red:#ffa394}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 25% 5%,#343436,transparent 70%),#0e1016;color:#f7eedc;font:16px/1.42 system-ui,sans-serif}
+body[data-trial=court]{background:radial-gradient(ellipse at top left,#462539,#120e15 78%)}
+body[data-trial=watch]{background:radial-gradient(ellipse at top left,#234659,#0b131a 78%)}
+header,main,.caption,.bid,.score{display:flex;align-items:center}
+header,main,.catalog{max-width:1190px;margin:auto;padding:18px 26px}
+header,.caption{justify-content:space-between}
+header strong,.caption,small,summary,.tag{font-size:12px;text-transform:uppercase;letter-spacing:1.5px;color:var(--gold);font-weight:650}
+main{align-items:start;gap:clamp(16px,3vw,48px);padding-bottom:60px}
+h1,h2{font:normal clamp(32px,3.7vw,52px)/1.06 Georgia,serif;margin:0 0 18px;letter-spacing:-.03em}
+h2{font-size:26px;margin:18px 0 6px}
+a,summary{color:var(--gold);cursor:pointer;text-decoration:none}
+summary{padding:8px 0}
+button{border:1px solid #796347;background:#282630;color:#fff2d8;cursor:pointer;font:inherit;font-size:15px;border-radius:7px;min-height:42px;padding:8px 13px;touch-action:manipulation}
+button:disabled{opacity:.44;cursor:default}
+button:not(:disabled):hover,a:hover{filter:brightness(1.24)}
+button:focus-visible,a:focus-visible{outline:3px solid white}
+header button,.quiet{background:transparent;color:var(--gold)}
+.land{flex:1;min-width:0;position:sticky;top:24px;box-shadow:0 14px 60px #0006;border:1px solid #977c53;border-radius:10px;overflow:hidden}
+#map{position:relative;aspect-ratio:1;isolation:isolate;overflow:hidden}
+#map:before{content:'';position:absolute;z-index:-1;inset:-11.4% auto auto 0;width:114%;height:114%;background:url('../../frontend/public/map-assets/westeros/map.webp') center/cover;filter:brightness(.76) saturate(.9)}
+[data-trial=watch] #map:before{width:250%;height:337.5%;top:0;left:-47.5%}
+[data-trial=watch] #map{aspect-ratio:1.35}
+#map svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+line{stroke:#fce7b2;stroke-width:.38;stroke-dasharray:1 .7;opacity:.65}
+line.active{stroke:#fff;stroke-width:.54;stroke-dasharray:none;opacity:1}
+.pin{position:absolute;transform:translate(-50%,-50%);min-height:42px;min-width:42px;padding:0;border:0;background:none;color:white;display:grid;place-items:center}
+.pin:disabled{opacity:1}
+.pin b{background:#352d24;display:grid;place-items:center;border:2px solid #f6d69a;border-radius:50%;width:34px;height:34px;box-shadow:0 2px 6px #000d;font-size:14px}
+.pin.p1 b{background:#0c4563;border-color:var(--blue)}
+.pin.p2 b{background:#882f2b;border-color:var(--red)}
+.pin.current b{box-shadow:0 0 0 3px #151416,0 0 0 5px var(--gold),0 0 24px #ffda80}
+.pin span{position:absolute;top:calc(100% + 1px);white-space:nowrap;font:600 13px Georgia;padding:3px 6px;background:#141217ee;border-radius:4px}
+.pin.current span{color:var(--gold)}
+.caption{background:#14181d;padding:12px 14px}
+#progress{height:3px;background:var(--gold)}
+.desk{width:41%;padding:4px 0}
+.score{gap:10px;border-block:1px solid var(--line);padding:12px 0}
+.score img{width:46px;height:46px;border-radius:50%;border:2px solid var(--blue)}
+.score img:last-child{border-color:var(--red)}
+.score span{flex:1;font:18px Georgia}
+.score span:nth-last-child(2){text-align:right}
+.score b{font: bold 30px Georgia;color:var(--blue)}
+.score b:nth-last-child(3){color:var(--red)}
+small{font-size:10px;display:block;letter-spacing:1px;color:#c6bba8}
+p{margin:8px 0;color:#d4cabc}
+.intro{margin-top:16px}
+#events{border-left:3px solid #b69256;margin:12px 0;background:#ffffff0c;padding:10px 14px;color:var(--gold);font-size:15px}
+#actions>button,.routes button{display:block;margin:8px 0;width:100%}
+.routes button{text-align:left}
+.gold,.lit{background:linear-gradient(#f8de9c,#d6ab60);color:#241906;border-color:#e7d196;font-weight:700}
+.gold{min-height:48px}
+.bid{gap:8px;padding:8px 0;border-top:1px solid var(--line)}
+.bid div{flex:1}
+.bid small{margin-top:2px}
+.bid strong{min-width:18px;text-align:center}
+.bid button{min-width:42px}
+.catalog{text-align:center;padding-top:8vh}
+.catalog>p{max-width:620px;margin:16px auto 32px}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;text-align:left}
+.cards a{overflow:hidden;background:#17171bea;border:1px solid #88714d;border-radius:10px;display:flex;flex-direction:column}
+.cards .art{height:220px;background:url('../../frontend/public/map-assets/westeros/map.webp') 34% 47%/200%}
+.cards a:nth-child(2) .art{background-position:63% 70%}
+.cards a:last-child .art{background-position:40% 6%}
+.cards section{padding:22px;flex:1}
+.cards strong{display:block;padding:0 22px 22px}
+@media(max-width:850px){
+  header,main{padding:10px 12px}
+  header strong{font-size:10px;letter-spacing:1px}
+  header button{padding:5px 9px;min-height:36px}
+  main{display:block;max-width:560px;padding-bottom:40px}
+  .land{position:relative;top:0}
+  .desk{width:auto;padding:14px 0}
+  #map:before{width:114%;height:114%}
+  .pin b{width:26px;height:26px;font-size:12px}
+  .pin span{top:39px;font-size:10px;padding:2px 3px}
+  h1{font-size:29px;margin-bottom:8px}
+  h2{margin:10px 0 4px;font-size:22px}
+  .score{gap:6px;padding:6px 0}
+  .score span{font-size:15px}
+  .score img{width:32px;height:32px}
+  .score b{font-size:22px}
+  .score small{font-size:9px}
+  body{font-size:14px}
+  .intro{margin-top:8px}
+  .caption{padding:8px;font-size:10px}
+  .cards{grid-template-columns:1fr}
+  .cards .art{height:130px}
+  .catalog{padding:30px 16px}
+  .bid{gap:5px}
+  .bid button{padding:6px}
+  .bid small{font-size:9px}
+}

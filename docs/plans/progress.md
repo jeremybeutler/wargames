@@ -22,3 +22,7 @@ Local master passed 143 Maven tests and the Vite build. Played into four fresh c
 ## Phase 5
 
 158 Maven tests, Vite and Node worker test passed. Temporary keys verified offline encryption and signing. Both games and Chrome sizes confirmed active worker, empty cache, default permission and hidden controls without keys, plus recovery and racing claims. One receiving browser per seat, 60-second TTL. Automatic review rejected blueprint inclusion under the no-Render instruction, so only the guide documents variables. No live push, physical vibration or iPhone testing.
+
+## Phase 5B · step 1
+
+Played three full scripted games through the browser player API with shortened bot waits and 1,000-mile maps. Tyrell won R10, Baratheon R14, Greyjoy lost R39. No friends’ notes. Recommend Court. Separate local trials use 12 rounds, 10 councils, 12 nights. Early tests exposed abrupt defeats, so Road now protects homes and Watch has scouting. All six final desktop/phone games finished and restarted, plus 360px launcher checks. 158 Maven tests and Vite passed. Human thinking time, bargaining and physical phones unverified. Local screenshots in backend/target/check/gallery.html. Stop here for the choice.

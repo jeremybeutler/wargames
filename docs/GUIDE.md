@@ -88,10 +88,7 @@ files on restart). `Dockerfile` builds the whole game into one image and
    - `DATABASE_USERNAME` = `<user>`
    - `DATABASE_PASSWORD` = `<password>`
 4. Wait for the first build (several minutes), then open the
-   `https://….onrender.com` link. The address comes from `name` in
-   `render.yaml` (`wargames` → `wargames-adqa.onrender.com`, plus a few
-   random characters if that name is taken), so change it before the first
-   deploy. You can also add your own domain under **Settings → Custom Domains**.
+   `https://….onrender.com` link. For the existing shared game use `https://wargames-adqa.onrender.com`. You can also add your own domain under **Settings → Custom Domains**.
 
 Every push to the main branch redeploys. On the free plan the server sleeps
 after about 15 minutes with no visitors and takes up to a minute to wake on
@@ -158,9 +155,7 @@ hash. Each seat has its own cookie, so several players can use different tabs
 of one browser; a tab names the seat it acts as with the `X-Game-Seat` header
 and the `seat` URL parameter, and the server checks that the matching cookie is
 present. The home screen lists this device's saved seats (only the game code and
-seat name are kept in `localStorage`) and can forget one. Seats are tied to the
-device: a cleared browser or private window that closes loses them, and the seat
-cannot be reclaimed from another device. Seat secrets saved by earlier versions
+seat name are kept in `localStorage`) and can forget one. Create a private recovery code under **Seat** before switching devices. Use **Rejoin** with the game code and recovery code to move your seat to another browser. Seat secrets saved by earlier versions
 in `localStorage` are converted to cookies automatically and then deleted.
 
 The host sets the Middle-earth map width in miles (1,200 miles by default).
@@ -413,7 +408,7 @@ castle nearest its last camp. If a later map moves the castles again, raise
 In either game's lobby, the host can seat a bot in any open seat (**+ Easy bot**
 or **+ Hard bot**), fill every open seat at once, or remove a bot with **×**. A
 bot seat counts as filled, so a game can start with any mix of people and bots,
-or bots alone. The server plays each bot's turn about 2.5 seconds after the
+or bots alone. The server plays each bot's turn about 4 to 5 seconds after the
 previous action (`BotScheduler`), so everyone sees each move and battle play out.
 
 Bots only know what a player on their team would; armies hidden in the
