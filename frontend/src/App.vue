@@ -1,7 +1,9 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Gameplay from './Gameplay.vue'
 import ThronesGameplay from './thrones/ThronesGameplay.vue'
+// Loaded only when chosen: it brings its own 3D engine.
+const Saturnine = defineAsyncComponent(() => import('./saturnine/Saturnine.vue'))
 
 const ART_MAP = { width: 1579, height: 797 }
 const TILE_SIZE = 256
@@ -20,8 +22,14 @@ const TERRAIN_TYPES = [
   { value: 'other', label: 'Other', name: 'Terrain', color: '#d1b56c' },
 ]
 const startParams = new URLSearchParams(window.location.search)
-const appView = ref(startParams.get('view') === 'map' ? 'map' : startParams.get('thrones') ? 'thrones' : 'game')
+const appView = ref(startParams.get('view') === 'map' ? 'map' : startParams.get('thrones') ? 'thrones' : startParams.has('saturnine') ? 'saturnine' : 'game')
 const thronesCode = ref('')
+// "1" carries on what is saved on this device; a game code opens a shared Saturnine table.
+const saturnineCode = ref(/^[A-Z0-9]{6}$/i.test(startParams.get('saturnine') || '') ? startParams.get('saturnine').toUpperCase() : '')
+function openSaturnine(code) {
+  saturnineCode.value = typeof code === 'string' ? code : ''
+  appView.value = 'saturnine'
+}
 
 /** Opens The Iron Throne, optionally to join a game code typed into War of the Ring's Join box. */
 function openThrones(code) {
@@ -29,11 +37,13 @@ function openThrones(code) {
   appView.value = 'thrones'
 }
 
-function exitThrones() {
+/** Back to the start page from either campaign that has its own view. */
+function exitCampaign() {
   const url = new URL(window.location.href)
-  for (const key of ['thrones', 'seat']) url.searchParams.delete(key)
+  for (const key of ['thrones', 'seat', 'saturnine']) url.searchParams.delete(key)
   window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
   thronesCode.value = ''
+  saturnineCode.value = ''
   appView.value = 'game'
 }
 const mapEditorAuthorized = ref(false)
@@ -858,8 +868,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <ThronesGameplay v-if="appView === 'thrones'" :initial-code="thronesCode" @exit="exitThrones" />
-  <Gameplay v-else-if="appView === 'game'" @open-map-editor="openMapEditor" @open-thrones="openThrones" />
+  <ThronesGameplay v-if="appView === 'thrones'" :initial-code="thronesCode" @exit="exitCampaign" />
+  <Saturnine v-else-if="appView === 'saturnine'" :resume="startParams.has('saturnine') && !saturnineCode" :code="saturnineCode" :seat="saturnineCode ? startParams.get('seat') || '' : ''" @exit="exitCampaign" />
+  <Gameplay v-else-if="appView === 'game'" @open-map-editor="openMapEditor" @open-thrones="openThrones" @open-saturnine="openSaturnine" />
   <main v-else-if="!mapEditorAuthorized" class="map-editor-gate">
     <form class="map-editor-gate-card" @submit.prevent="authorizeMapEditor">
       <p class="section-eyebrow">RESTRICTED VIEW</p>

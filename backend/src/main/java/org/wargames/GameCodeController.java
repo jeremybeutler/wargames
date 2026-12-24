@@ -25,7 +25,7 @@ public class GameCodeController {
     public Map<String, String> lookup(@PathVariable String code) {
         GameSession session = games.findById(code.toUpperCase(Locale.ROOT))
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Game code not found."));
-        String type = GameSession.IRON_THRONE.equals(session.getGameType()) ? GameSession.IRON_THRONE : "war-of-the-ring";
+        String type = session.getGameType() == null ? "war-of-the-ring" : session.getGameType();
         return Map.of("code", session.getCode(), "type", type);
     }
 }

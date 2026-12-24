@@ -20,11 +20,12 @@ public class GameSession {
     @Column(nullable = false)
     private String state;
 
-    /** Which game the state belongs to: null for War of the Ring (and rows saved before this), or IRON_THRONE. */
+    /** Which game the state belongs to: null for War of the Ring (and rows saved before this), IRON_THRONE or SATURNINE. */
     @Column(length = 20)
     private String gameType;
 
     public static final String IRON_THRONE = "iron-throne";
+    public static final String SATURNINE = "saturnine";
 
     protected GameSession() {}
 

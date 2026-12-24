@@ -16,12 +16,13 @@ import TacticPicker from './TacticPicker.vue'
 import WotrTutorial from './WotrTutorial.vue'
 import { forgetGame } from './lastGame'
 import { FLANK_REACH, TACTICS, usableTactic } from './tactics.js'
+import { loadSeats as saturnineSeats, waiting as saturnineWaiting } from './saturnine/store.js'
 import QRCode from 'qrcode'
 import TableTalk from './TableTalk.vue'
 import { fromHere, march, pickWay, svgPoints, wildTrack } from './march.js'
 import TroubleCard from './TroubleCard.vue'
 
-const emit = defineEmits(['open-map-editor', 'open-thrones'])
+const emit = defineEmits(['open-map-editor', 'open-thrones', 'open-saturnine'])
 const roster = [
   { id: 'frodo', name: 'Frodo', team: 'Free Peoples', army: 'Hobbits', units: 2, start: 'Hobbiton', initial: 'F' },
   { id: 'theoden', name: 'Théoden', team: 'Free Peoples', army: 'Riders of Rohan', units: 3, start: 'Edoras', initial: 'T' },
@@ -74,11 +75,14 @@ const CAMPAIGN_CHOICES = [
     blurb: 'Free Peoples against the Shadow. Move fellowships, raise armies and race the Ring to Mount Doom.' },
   { id: 'thrones', name: 'The Iron Throne', setting: 'Westeros & Essos', players: '2–7 houses · coalitions',
     blurb: 'Great houses join forces to hold the whole realm, and must survive the Long Night when the Dead march south.' },
+  { id: 'saturnine', name: 'The Horus Heresy: Saturnine', setting: 'Isstvan V', players: '1–6 players · online or one screen',
+    blurb: 'Command painted miniatures on a living 3D tabletop. Seven battles, from the drop to the last ship out.' },
 ]
 function chooseCampaign(id) {
   error.value = ''
   notice.value = ''
   if (id === 'thrones') emit('open-thrones', '')
+  else if (id === 'saturnine') emit('open-saturnine')
   else currentView.value = 'wotr-home'
 }
 const joinCode = ref('')
@@ -662,12 +666,14 @@ const recentGames = computed(() => {
   if (currentView.value !== 'home') return []
   let thrones = []
   try { thrones = JSON.parse(localStorage.getItem('thrones-saved-seats') || '[]') } catch { /* private mode */ }
-  const ring = savedSessions.value.length ? readSavedSeats() : []
+  const ring = savedSessions.value.length ? readSavedSeats() : [], saturnine = saturnineWaiting()
   return [...ring.slice(-3).reverse().map(seat => ({ ...seat, campaign: 'War of the Ring', query: 'game' })),
     ...(Array.isArray(thrones) ? thrones : []).filter(seat => seat?.code && seat?.seatId).slice(-3).reverse()
       .map(seat => ({ ...seat, campaign: 'The Iron Throne', query: 'thrones' }))]
     .map(seat => ({ ...seat, name: seat.seatId.charAt(0).toUpperCase() + seat.seatId.slice(1),
       href: `/?${seat.query}=${encodeURIComponent(seat.code)}&seat=${encodeURIComponent(seat.seatId)}` }))
+    .concat(saturnineSeats().slice(-3).reverse().map(seat => ({ name: seat.kind === 'campaign' ? 'Campaign' : 'Battle', campaign: 'Saturnine', code: seat.code, href: `/?saturnine=${seat.code}&seat=${seat.seat}` })))
+    .concat(saturnine ? [{ name: saturnine.title, campaign: 'Saturnine', code: saturnine.text, href: '/?saturnine=1' }] : [])
 })
 
 function setGameAddress(gameCode, seatId) {
@@ -806,6 +812,10 @@ async function findGame() {
     const wanted = joinCode.value.trim().toUpperCase()
     // One Join box serves every campaign: Iron Throne codes open that game instead.
     const lookup = await apiRequest(`/api/game-codes/${encodeURIComponent(wanted)}`)
+    if (lookup.type === 'saturnine') {
+      emit('open-saturnine', wanted)
+      return
+    }
     if (lookup.type === 'iron-throne') {
       emit('open-thrones', wanted)
       return
@@ -3322,6 +3332,9 @@ onBeforeUnmount(() => {
 .campaign-choice-art { min-height: 112px; background-size: cover; background-position: center; filter: saturate(.85) brightness(.85); }
 .campaign-choice-wotr .campaign-choice-art { background-image: linear-gradient(90deg, transparent 60%, rgba(10,9,12,.9)), url('/map-assets/middle-earth/map.webp'); background-position: 72% 60%; }
 .campaign-choice-thrones .campaign-choice-art { background-image: linear-gradient(90deg, transparent 60%, rgba(10,9,12,.9)), url('/map-assets/westeros/map.webp'); background-position: 30% 40%; }
+.campaign-choice-saturnine .campaign-choice-art { background-image: linear-gradient(90deg, transparent 60%, rgba(10,9,12,.9)), url('/map-assets/saturnine/card.webp'); }
+.campaign-choice-saturnine { border-color: #6d5330; }
+.campaign-choice-saturnine:hover, .campaign-choice-saturnine:focus-visible { border-color: #d8ab58; box-shadow: 0 0 26px rgba(216,171,88,.28); }
 .campaign-choice-thrones { border-color: #6e2a20; }
 .campaign-choice-thrones:hover, .campaign-choice-thrones:focus-visible { border-color: #b3342b; box-shadow: 0 0 26px rgba(179,52,43,.3); }
 .campaign-choice-copy { display: grid; align-content: center; gap: 4px; padding: 14px 16px; }
