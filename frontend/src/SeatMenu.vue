@@ -2,13 +2,19 @@
 import PushSettings from './PushSettings.vue'
 import { computed, ref, watch } from 'vue'
 import { tripInfo } from './poll'
+import { forgetGame, rememberGame } from './lastGame'
 const props = defineProps(['game','seat','code','kind','offline','lost','player','canMove'])
-defineEmits(['continue'])
+const emit = defineEmits(['continue','exit'])
 const panel = ref(null), key = ref(''), name = ref(''), message = ref(''), issued = ref('')
 const wanted = ref(''), available = ref([])
 const held = computed(() => props.game && props.seat && !props.lost)
 const trip = computed(() => props.game?.stop && props.player && tripInfo(props.game, props.player, props.game.stop))
-watch(() => props.lost, lost => { if (lost) open() })
+watch(() => props.lost, lost => { if (lost) { forgetGame(props.code); open() } })
+// The host's shared map takes no turns, so the app reopens a player's own seat instead.
+watch([() => held.value && props.seat !== 'host', () => props.code, () => props.seat,
+  () => Boolean(props.game?.winner || props.game?.status === 'over')], ([own,code,seat,over]) => {
+  if (own && code) over ? forgetGame(code,seat) : rememberGame(props.kind,code,seat)
+}, { immediate:true })
 watch(() => [props.code,props.seat], () => { issued.value = '' })
 async function call(action, data) {
   message.value = ''
@@ -40,6 +46,11 @@ async function call(action, data) {
   }
   if (action==='release') message.value = 'Seat released.'
 }
+/** The alerts guide copies the game code and recovery code together, so one paste fills both boxes. */
+function splitTicket() {
+  const both = key.value.trim().match(/^([A-Z0-9]{6})\s+(\S+)$/i)
+  if (both) [wanted.value,key.value] = [both[1].toUpperCase(),both[2]]
+}
 function run(action,data) { return call(action,data).catch(e=>message.value=e.message) }
 function open(find = false) {
   wanted.value = props.code || ''
@@ -64,7 +75,12 @@ const time = computed(()=>{
   return clock.value.minutes ? Math.floor(seconds/60)+'∶'+String(seconds%60).padStart(2,'0') : ''
 })
 function leave() {
-  if (confirm('A bot will play. Anyone with the game code may take this seat if joining is enabled. Leave?')) run('clock',{action:'leave'})
+  if (confirm('A bot will play. Anyone with the game code may take this seat if joining is enabled. Continue?')) run('clock',{action:'leave'})
+}
+/** Back to the start page. The seat stays theirs and is listed there to resume. */
+function exit() {
+  panel.value.close()
+  emit('exit')
 }
 defineExpose({open})
 </script>
@@ -81,6 +97,8 @@ defineExpose({open})
       <button style="float:right" @click="panel.close()">Close</button>
       <h3>{{ held ? 'My seat · '+code : 'Rejoin a game' }}</h3>
       <template v-if="held">
+        <button class="exit" @click="exit">‹ Back to start page</button>
+        <p class="hint">Your seat is saved. Resume from the start page any time.</p>
         <section v-if="clock && game.host">
           <label v-if="game.status==='lobby'">Turn clock
             <select :value="clock.minutes" @change="run('clock',{minutes:Number($event.target.value)})">
@@ -92,10 +110,10 @@ defineExpose({open})
         </section>
         <section v-else-if="playing && clock">
           <button v-if="clock.covered" @click="run('clock',{action:'return'})">Take back my seat</button>
-          <button v-else @click="leave">Leave game</button>
+          <button v-else @click="leave">Let a bot play for me</button>
         </section>
         <p v-if="clock?.minutes">When time runs out a hard bot finishes your turn. After three misses, use Seat to take back control.</p>
-        <PushSettings :key="code+seat" :base="'/api/'+kind+'/'+code" :seat="seat" />
+        <PushSettings :key="code+seat" :base="'/api/'+kind+'/'+code" :code="code" :seat="seat" />
         <p>Keep the game code and private recovery code together. Creating a new code cancels the last one.</p>
         <button @click="run('recovery',{})">Create recovery code</button>
         <p v-if="issued"><code>{{ issued }}</code> <button @click="navigator.clipboard.writeText(issued)">Copy</button></p>
@@ -109,7 +127,7 @@ defineExpose({open})
       <template v-else>
         <p v-if="lost">This device lost its seat or the game could not be found.</p>
         <input v-model="wanted" placeholder="Game code" maxlength="6" @input="available=[]">
-        <input v-model="key" placeholder="Private recovery code" autocomplete="off">
+        <input v-model="key" placeholder="Private recovery code" autocomplete="off" @input="splitTicket">
         <button @click="run('recover',{recovery:key.trim()})">Recover my seat</button>
         <button @click="run('open')">Find free seats</button>
         <template v-if="available.length">
@@ -129,6 +147,8 @@ defineExpose({open})
 .seat-panel{margin:auto;max-height:88dvh;overflow:auto}
 .seat-panel::backdrop{background:#0009}
 .seat-panel input,.seat-panel button,.seat-panel a{display:block;margin:8px 0;padding:10px}
+.seat-panel .exit{width:100%;font-weight:700}
+.seat-panel .hint{margin:-2px 0 10px;font-size:14px;color:#cbb88f}
 .seat-panel a{color:#ffe2a1}
 .seat-alert{position:fixed;z-index:80;top:65px;left:50%;transform:translateX(-50%);padding:6px;width:max-content;font-size:13px}
 </style>

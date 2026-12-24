@@ -9,9 +9,12 @@ function continueMarch(point) {
   startMove(); destination.value = point; updateMovementPreview(point)
 }
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { playSound, soundOn, toggleSound, unlockAudio } from './sounds.js'
+import AudioMenu from './AudioMenu.vue'
+import { playSound } from './sounds.js'
+import { setMusicScene } from './music.js'
 import TacticPicker from './TacticPicker.vue'
 import WotrTutorial from './WotrTutorial.vue'
+import { forgetGame } from './lastGame'
 import { FLANK_REACH, TACTICS, usableTactic } from './tactics.js'
 import QRCode from 'qrcode'
 import TableTalk from './TableTalk.vue'
@@ -654,6 +657,19 @@ function refreshSavedSessions() {
   })).sort((left, right) => left.code.localeCompare(right.code) || left.name.localeCompare(right.name))
 }
 
+/** The latest seats on this device in either campaign, newest first, for the start page. */
+const recentGames = computed(() => {
+  if (currentView.value !== 'home') return []
+  let thrones = []
+  try { thrones = JSON.parse(localStorage.getItem('thrones-saved-seats') || '[]') } catch { /* private mode */ }
+  const ring = savedSessions.value.length ? readSavedSeats() : []
+  return [...ring.slice(-3).reverse().map(seat => ({ ...seat, campaign: 'War of the Ring', query: 'game' })),
+    ...(Array.isArray(thrones) ? thrones : []).filter(seat => seat?.code && seat?.seatId).slice(-3).reverse()
+      .map(seat => ({ ...seat, campaign: 'The Iron Throne', query: 'thrones' }))]
+    .map(seat => ({ ...seat, name: seat.seatId.charAt(0).toUpperCase() + seat.seatId.slice(1),
+      href: `/?${seat.query}=${encodeURIComponent(seat.code)}&seat=${encodeURIComponent(seat.seatId)}` }))
+})
+
 function setGameAddress(gameCode, seatId) {
   const url = new URL(window.location.href)
   // Quick test parameters are used once; a reload just reopens the seat.
@@ -1277,6 +1293,7 @@ async function resumeSavedSession(session) {
 
 function backHome() {
   stopPolling()
+  forgetGame(code.value)
   game.value = null
   code.value = ''
   currentSeat.value = ''
@@ -1588,75 +1605,7 @@ watch(() => [game.value?.code, game.value?.lastBattle?.id], ([gameCode, battleId
 })
 let battleAfterMarchTimer = 0
 
-// Background music: local audio files played by plain Audio objects (no visible player).
-// The lobby and setup screens play the theme; the campaign plays the ambience track. Both
-// live in frontend/public/music/, which is kept out of git and deploys, so the button only
-// appears where a file exists. If one track is missing, the other plays everywhere.
-const MUSIC_TRACKS = { lobby: '/music/theme.mp3', campaign: '/music/ambience.mp3' }
-const availableTracks = ref({})
-const musicOn = ref(false)
-const musicPlayers = {}
-const musicTrack = computed(() => {
-  const wanted = ['campaign', 'character'].includes(currentView.value) ? 'campaign' : 'lobby'
-  if (availableTracks.value[wanted]) return wanted
-  return Object.keys(MUSIC_TRACKS).find(track => availableTracks.value[track]) || ''
-})
-const musicAvailable = computed(() => Boolean(musicTrack.value))
-
-async function checkMusicAvailable() {
-  const found = {}
-  await Promise.all(Object.entries(MUSIC_TRACKS).map(async ([track, url]) => {
-    try {
-      const response = await fetch(url, { method: 'HEAD' })
-      // Vite's dev server answers unknown paths with the page itself, so check the type too.
-      found[track] = response.ok && (response.headers.get('content-type') || '').startsWith('audio/')
-    } catch {
-      found[track] = false
-    }
-  }))
-  availableTracks.value = found
-}
-
-function musicPlayer(track) {
-  if (!musicPlayers[track]) {
-    const audio = new Audio(MUSIC_TRACKS[track])
-    audio.loop = true
-    audio.volume = 0.4
-    audio.preload = 'none'
-    musicPlayers[track] = audio
-  }
-  return musicPlayers[track]
-}
-
-function pauseAllMusic() {
-  Object.values(musicPlayers).forEach(audio => audio.pause())
-}
-
-// Each track keeps its place, so returning to the lobby resumes the theme where it left off.
-async function playMusicTrack(track) {
-  Object.entries(musicPlayers).forEach(([name, audio]) => { if (name !== track) audio.pause() })
-  if (!track) return
-  try {
-    await musicPlayer(track).play()
-  } catch {
-    musicOn.value = false
-    error.value = 'The music could not be played.'
-  }
-}
-
-async function toggleMusic() {
-  if (musicOn.value) {
-    pauseAllMusic()
-    musicOn.value = false
-    return
-  }
-  musicOn.value = true
-  await playMusicTrack(musicTrack.value)
-}
-
-watch(musicTrack, track => {
-  if (musicOn.value) void playMusicTrack(track)
-})
+watch(currentView, view => setMusicScene(['campaign', 'character'].includes(view) ? 'campaign' : 'lobby'), { immediate: true })
 
 // ---------- Quick test games (local development only) ----------
 // scripts/test-game.ps1 opens one tab per seat, all sharing a random group id:
@@ -1955,14 +1904,12 @@ watch(() => [activeParty.value?.id, activeParty.value?.x, activeParty.value?.y],
 })
 
 onMounted(async () => {
-  window.addEventListener('pointerdown', unlockAudio)
   refreshSavedSessions()
   window.addEventListener('storage', refreshSavedSessions)
   window.addEventListener('resize', onWindowResize)
   void migrateLegacySeatTokens().then(async () => {
     if (!(await quickTestFromUrl())) await showGameFromUrl()
   })
-  void checkMusicAvailable()
   compactQuery?.addEventListener?.('change', onCompactChange)
   try {
     await loadMapPlaces()
@@ -1978,10 +1925,9 @@ onBeforeUnmount(() => {
   window.clearTimeout(suppressMapClickTimer)
   window.removeEventListener('storage', refreshSavedSessions)
   window.removeEventListener('resize', onWindowResize)
-  pauseAllMusic()
+  setMusicScene('')
   clearBattleTimers()
   compactQuery?.removeEventListener?.('change', onCompactChange)
-  window.removeEventListener('pointerdown', unlockAudio)
 })
 </script>
 
@@ -1993,8 +1939,8 @@ onBeforeUnmount(() => {
       :mode="game.chatMode" :side-color="teamColor"
       :left="currentView === 'campaign' && !isCompact ? (tvMode ? '344px' : '264px') : '14px'" />
     <header class="game-topbar">
-      <a class="game-brand" href="#" aria-label="War Games home" @click.prevent="backHome">
-        <span class="game-brand-mark">W</span>
+      <a class="game-brand" href="#" :aria-label="game ? 'Back to start page' : 'War Games home'" :title="game ? 'Back to start page' : null" @click.prevent="backHome">
+        <span class="game-brand-mark"><svg v-if="game" viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M15.5 3 6.500 12l9 9 2.200-2.200L10.900 12l6.800-6.800z" /></svg><template v-else>W</template></span>
         <span><strong>WARGAMES</strong><small>FIELD CAMPAIGN</small></span>
       </a>
       <div class="game-topbar-title">
@@ -2002,7 +1948,7 @@ onBeforeUnmount(() => {
       </div>
       <div class="game-topbar-actions">
         <SeatMenu ref="seatMenu" :game="game" :seat="currentSeat" :code="code || joinCode" kind="games"
-          :offline="reconnecting" :lost="rejoin" :player="ownParty" :can-move="canMove" @continue="continueMarch" />
+          :offline="reconnecting" :lost="rejoin" :player="ownParty" :can-move="canMove" @continue="continueMarch" @exit="backHome" />
         <span v-if="game" class="game-status"><i></i>{{ game.status === 'lobby' ? 'WAITING' : `ROUND ${game.round}` }}</span>
         <nav v-if="game?.status === 'campaign' && !isHost" class="game-view-switcher" aria-label="Campaign views">
           <button type="button" :class="{ selected: currentView === 'character' }" @click="currentView = 'character'">My character</button>
@@ -2010,18 +1956,13 @@ onBeforeUnmount(() => {
         </nav>
         <button v-if="isHost && game?.status === 'campaign'" class="rules-toggle tv-toggle" type="button"
           :aria-pressed="tvMode" @click="toggleTvMode">{{ tvMode ? 'Exit TV' : 'TV mode' }}</button>
-        <button class="sound-toggle" type="button" :aria-pressed="soundOn"
-          :aria-label="soundOn ? 'Mute sound effects' : 'Turn on sound effects'"
-          :title="soundOn ? 'Sound effects on' : 'Sound effects off'" @click="toggleSound">{{ soundOn ? '🔊' : '🔇' }}</button>
+        <AudioMenu />
         <button v-if="game?.status === 'campaign'" class="rules-toggle" type="button" :aria-expanded="chronicleOpen"
           aria-label="Chronicle" title="The chronicle of this war" @click="chronicleOpen = !chronicleOpen"><span class="chronicle-icon" aria-hidden="true">📜</span><span class="chronicle-label">Chronicle</span></button>
         <button v-if="game" class="rules-toggle tutorial-toggle" type="button" aria-label="How to play" title="How to play"
           @click="tutorialOpen = true"><span class="tutorial-icon" aria-hidden="true">?</span><span class="tutorial-label">How to play</span></button>
         <button v-if="game" class="rules-toggle" type="button" :aria-expanded="rulesOpen"
           @click="rulesOpen = !rulesOpen">Rules</button>
-        <button v-if="musicAvailable" class="music-toggle" :class="{ playing: musicOn }" type="button"
-          :aria-pressed="musicOn" :aria-label="musicOn ? 'Stop background music' : `Play background music (${musicTrack === 'campaign' ? 'campaign' : 'lobby'} track)`"
-          :title="musicOn ? 'Stop music' : 'Play music'" @click="toggleMusic">♪</button>
         <button class="map-editor-link" type="button" @click="emit('open-map-editor')">Map editor</button>
       </div>
     </header>
@@ -2212,6 +2153,12 @@ onBeforeUnmount(() => {
         <p class="eyebrow">WAR GAMES</p>
         <h1>Choose your campaign</h1>
         <p class="welcome-subtitle">Pick a war to host, or join one with a code.</p>
+        <nav v-if="recentGames.length" class="saved-sessions recent-games" aria-label="Continue a game">
+          <p class="eyebrow">CONTINUE A GAME</p>
+          <a v-for="item in recentGames" :key="item.href" class="saved-session-button" :href="item.href">
+            <strong>{{ item.name }}</strong><small>{{ item.campaign }} · {{ item.code }}</small>
+          </a>
+        </nav>
         <div class="campaign-list" role="list">
           <button v-for="item in CAMPAIGN_CHOICES" :key="item.id" type="button" role="listitem"
             class="campaign-choice" :class="`campaign-choice-${item.id}`" @click="chooseCampaign(item.id)">
@@ -2887,6 +2834,9 @@ onBeforeUnmount(() => {
 .saved-sessions { display: grid; gap: 7px; margin-top: 20px; text-align: left; }
 .saved-sessions>.eyebrow { margin: 0 0 2px; color: #d6b66f; }
 .saved-session-button { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 42px; padding: 8px 11px; border: 1px solid #405954; border-radius: 6px; background: #17292c; color: #e2e8de; text-align: left; cursor: pointer; }
+.recent-games { margin: 0 0 20px; }
+.recent-games .saved-session-button { text-decoration: none; }
+.recent-games small { font-size: 12px; }
 .saved-session-button:disabled { opacity: .55; cursor: wait; }
 .saved-session-button small { color: #aab8ad; font-size: 9px; }
 .saved-session-row { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
@@ -3129,8 +3079,6 @@ onBeforeUnmount(() => {
 .representative-picker { margin: 4px 0 14px; }
 .representative-picker div { display: flex; flex-wrap: wrap; gap: 6px; }
 .representative-picker button { min-width: 78px; }
-.sound-toggle { width: 26px; height: 26px; display: inline-grid; place-items: center; padding: 0; border: 1px solid #3f5458; border-radius: 50%; background: transparent; font-size: 12px; line-height: 1; cursor: pointer; }
-.sound-toggle[aria-pressed="false"] { opacity: .6; }
 .tv-toggle[aria-pressed="true"] { border-color: var(--gold); color: var(--gold); }
 /* "While you were away" */
 .away-recap { position: absolute; top: 12px; left: 50%; z-index: 9; width: min(360px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow-y: auto; padding: 12px 14px 14px; border: 1px solid #5d6b55; border-radius: 10px; background: #142228f2; color: #d6ddd6; font-size: 12px; line-height: 1.45; text-align: left; box-shadow: 0 10px 30px #0008; transform: translateX(-50%); cursor: default; }
@@ -3158,13 +3106,6 @@ onBeforeUnmount(() => {
 .tv-mode .battle-card-dice { max-width: 240px; gap: 8px; }
 .tv-mode .battle-card-total { font-size: 22px; }
 .tv-mode .battle-card-result { font-size: 19px; }
-/* Music: just a small icon in the header, on the main (wide) screen only. */
-.music-toggle { width: 26px; height: 26px; display: inline-grid; place-items: center; padding: 0; border: 1px solid #3f5458; border-radius: 50%; background: transparent; color: #9ba6a0; font-size: 13px; line-height: 1; cursor: pointer; }
-.music-toggle:hover { color: var(--gold); }
-.music-toggle.playing { border-color: var(--gold); color: var(--gold); }
-@media (max-width: 760px) {
-  .music-toggle { display: none !important; }
-}
 .character-layout { grid-template-columns: minmax(0,1fr) 300px; }
 .character-sidebar { overflow-y: auto; padding: 16px 15px; border-left: 1px solid #304145; background: #132127; }
 .back-link { margin: 0 0 17px; padding: 5px 0; border: 0; background: transparent; color: #d6b66f; font: 600 11px 'DM Sans',sans-serif; cursor: pointer; }
@@ -3246,13 +3187,12 @@ onBeforeUnmount(() => {
 .game-view-switcher { border-color: var(--cine-line); background: #0a090c; }
 .game-view-switcher button { color: var(--cine-muted); }
 .game-view-switcher button.selected { background: linear-gradient(#2a2216, #1b160f); color: var(--cine-gold-hi); box-shadow: inset 0 0 0 1px var(--cine-line-strong); }
-.rules-toggle, .sound-toggle, .music-toggle {
+.rules-toggle {
   border-color: var(--cine-line-strong);
   background: rgba(217,178,106,.04);
   color: #e1d3b0;
 }
-.rules-toggle:hover, .rules-toggle[aria-expanded="true"], .tv-toggle[aria-pressed="true"],
-.music-toggle:hover, .music-toggle.playing, .sound-toggle:hover {
+.rules-toggle:hover, .rules-toggle[aria-expanded="true"], .tv-toggle[aria-pressed="true"] {
   border-color: var(--cine-gold);
   color: var(--cine-gold-hi);
   box-shadow: 0 0 12px var(--cine-glow);

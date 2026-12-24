@@ -1,4 +1,5 @@
 <script setup>
+import { forgetGame } from '../lastGame'
 import SeatMenu from '../SeatMenu.vue'
 import { usePolling, shortfall } from '../poll'
 const seatMenu = ref(null)
@@ -14,14 +15,16 @@ import CampaignChoice from '../CampaignChoice.vue'
 import TacticPicker from '../TacticPicker.vue'
 import { FLANK_REACH, TACTICS, usableTactic, withTactic } from '../tactics.js'
 import { fromHere, march, pickWay, svgPoints, wildTrack } from '../march.js'
-import { playSound, soundOn, toggleSound, unlockAudio } from '../sounds.js'
+import AudioMenu from '../AudioMenu.vue'
+import { playSound } from '../sounds.js'
+import { setMusicScene } from '../music.js'
 
 const props = defineProps({ initialCode: { type: String, default: '' } })
 const emit = defineEmits(['exit'])
 
 const API = '/api/thrones'
 const SAVED_KEY = 'thrones-saved-seats'
-const guideKey = () => linked.value ? 'thrones-kingsroad-seen' : 'thrones-guide-seen'
+const guideKey = () => council.value ? 'thrones-council-seen' : linked.value ? 'thrones-kingsroad-seen' : 'thrones-guide-seen'
 // Bump MAP_ART when the map art changes: browsers keep map images for a day.
 const MAP_ART = 'v=3'
 const MAP_IMAGE = `/map-assets/westeros/map.webp?${MAP_ART}`
@@ -41,7 +44,6 @@ const busy = ref(false)
 const joinCode = ref(props.initialCode || '')
 const playerName = ref('')
 const hostName = ref('')
-const mapWidthMiles = ref(2250)
 // Table talk for the game, chosen by the host: off, text, voice or both.
 const chatMode = ref('text')
 const CHAT_MODES = [
@@ -216,6 +218,7 @@ const steps = computed(() => {
   ]
 })
 const revised = ref(false)
+const council = computed(() => game.value?.rulesVersion === 3)
 const linked = computed(() => game.value?.rulesVersion >= 3)
 const board = computed(() => game.value?.board)
 const placesByName = computed(() => new Map(game.value?.places?.map(p => [p.name,p])))
@@ -280,9 +283,9 @@ watch(powerTargets, targets => {
 const modern = computed(() => game.value?.rulesVersion >= 2)
 const COUNCIL_ROUND = 12 // the lobby has no board yet; ThronesGame.COUNCIL_ROUND
 const goalText = computed(() => 'At round end hold 4 great seats alone or 6 with one ally. Most seats wins, ties play on.'
-  + (linked.value ? ` If nobody has by the end of round ${COUNCIL_ROUND}, the Great Council crowns whoever is closest.` : ''))
+  + (council.value ? ` If nobody has by the end of round ${COUNCIL_ROUND}, the Great Council crowns whoever is closest.` : ''))
 /** Rounds left before the Great Council, counting this one; 0 when this game has none. */
-const councilIn = computed(() => board.value ? Math.max(1, board.value.councilRound - game.value.round + 1) : 0)
+const councilIn = computed(() => board.value?.councilRound ? Math.max(1, board.value.councilRound - game.value.round + 1) : 0)
 const councilText = computed(() => councilIn.value === 1 ? 'The Great Council meets when this round ends.'
   : `The Great Council meets in ${councilIn.value} rounds.`)
 const pactText = 'From round 2 with three living houses, two unallied houses with fewer than three great seats each can ally. At four combined, enemies gain one attack die against either. Leaving blocks wins and alliances through the next two rounds. A three-round truce only prevents attacks.'
@@ -844,7 +847,7 @@ function hostGame() {
     seat.value = ''
     const created = await api(API, {
       method: 'POST',
-      body: JSON.stringify({ playerName: hostName.value, linked: revised.value, mapWidthMiles: mapWidthMiles.value, chatMode: chatMode.value }),
+      body: JSON.stringify({ playerName: hostName.value, linked: revised.value, chatMode: chatMode.value }),
     })
     remember(created)
     show(created)
@@ -1103,6 +1106,7 @@ async function copyLink() {
 
 function backToMenu() {
   stopPolling()
+  forgetGame(code.value)
   game.value = null
   code.value = ''
   seat.value = ''
@@ -1116,7 +1120,7 @@ function backToMenu() {
 onMounted(async () => {
   savedSeats.value = readSaved()
   window.addEventListener('resize', onResize)
-  window.addEventListener('pointerdown', unlockAudio)
+  setMusicScene('thrones')
   void loadTiles()
   const params = new URLSearchParams(window.location.search)
   const urlCode = params.get('thrones')
@@ -1131,7 +1135,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   stopPolling()
   window.removeEventListener('resize', onResize)
-  window.removeEventListener('pointerdown', unlockAudio)
+  setMusicScene('')
   window.clearTimeout(cameraTimer)
 })
 </script>
@@ -1143,9 +1147,9 @@ onBeforeUnmount(() => {
       :key="`${game.code}:${seat}`" :api-base="`/api/thrones/${game.code}`" :seat="seat" :mode="game.chatMode"
       :side-color="side => side ? houseColor(side) : ''" />
     <header class="topbar">
-      <a class="brand" href="#" @click.prevent="view === 'home' || view === 'host' ? emit('exit') : backToMenu()">
+      <a class="brand" href="#" :aria-label="game ? 'Back to start page' : null" :title="game ? 'Back to start page' : null" @click.prevent="view === 'home' || view === 'host' ? emit('exit') : backToMenu()">
         <span class="brand-mark">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V9l3 3 2-7 3 6 3-6 2 7 3-3v12z" /></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="game ? 'M15.5 3 6.5 12l9 9 2.200-2.200L10.900 12l6.800-6.800z' : 'M4 21V9l3 3 2-7 3 6 3-6 2 7 3-3v12z'" /></svg>
         </span>
         <span><strong>THE IRON THRONE</strong><small>A WARGAMES CAMPAIGN</small></span>
       </a>
@@ -1155,12 +1159,10 @@ onBeforeUnmount(() => {
       </div>
       <div class="topbar-actions">
         <SeatMenu ref="seatMenu" :game="game" :seat="seat" :code="code || joinCode" kind="thrones"
-          :offline="reconnecting" :lost="rejoin" :player="own" :can-move="canMove" @continue="continueMarch" />
-        <button class="ghost-button sound-button" type="button" :aria-pressed="soundOn"
-          :aria-label="soundOn ? 'Mute sound effects' : 'Turn on sound effects'" :title="soundOn ? 'Sound effects on' : 'Sound effects off'"
-          @click="toggleSound">{{ soundOn ? '🔊' : '🔇' }}</button>
+          :offline="reconnecting" :lost="rejoin" :player="own" :can-move="canMove" @continue="continueMarch" @exit="backToMenu" />
+        <AudioMenu />
         <button v-if="game" class="ghost-button" type="button" @click="view === 'game' ? openGuide() : (rulesOpen = true)">How to play</button>
-        <button class="ghost-button exit-button" type="button" @click="emit('exit')">All campaigns</button>
+        <button class="ghost-button exit-button" type="button" @click="backToMenu(); emit('exit')">All campaigns</button>
       </div>
     </header>
 
@@ -1210,7 +1212,7 @@ onBeforeUnmount(() => {
           <h3>The Kingsroad</h3>
           <p>March once to a connected location. Blue crossings close in storms. Greyjoy can sail between southern ports. Dragons reach up to two links away. Pass the Wall through a castle your side holds until it falls.</p>
           <p>Win an assault against a garrison and spend 2 gold for one more assault once your attacks run out. Each army of the Dead can grow to 8 units.</p>
-          <p><b>The Great Council</b> meets when round {{ COUNCIL_ROUND }} ends. If nobody has won, it crowns the side closest to its goal of 4 great seats alone or 6 with an ally. Ties go to more castles per house, then more gold per house, then earlier turn order. The Council passes over oathbreakers unless every side has one. If the Dead hold more great seats than the leader, winter wins.</p>
+          <p v-if="council"><b>The Great Council</b> meets when round {{ COUNCIL_ROUND }} ends. If nobody has won, it crowns the side closest to its goal of 4 great seats alone or 6 with an ally. Ties go to more castles per house, then more gold per house, then earlier turn order. The Council passes over oathbreakers unless every side has one. If the Dead hold more great seats than the leader, winter wins.</p>
         </template>
         <template v-else>
         <h3>Movement</h3>
@@ -1330,12 +1332,8 @@ onBeforeUnmount(() => {
         <h1>Raise your banners</h1>
         <label for="host-name">YOUR NAME</label>
         <input id="host-name" v-model="hostName" maxlength="30" placeholder="Host name" />
-        <CampaignChoice v-model="revised" title="The Kingsroad" detail="March between named places in one turn. Press sieges with gold. The Great Council ends the war after round 12." />
-        <template v-if="!revised">
-        <label for="map-miles">MAP WIDTH · {{ mapWidthMiles.toLocaleString() }} MILES</label>
-        <input id="map-miles" v-model.number="mapWidthMiles" type="range" min="1000" max="6000" step="250" />
-        <p class="hint">Wider maps spread the castles out and make journeys longer. 2,250 miles puts Winterfell four to five turns from King's Landing.</p>
-        </template>
+        <p class="hint">March one stop between named locations. Spend 2 gold to press a siege.</p>
+        <CampaignChoice v-model="revised" title="Great Council" detail="Classic has no time limit on rounds. Choose Great Council to settle an unfinished war after round 12." />
         <label>TABLE TALK</label>
         <div class="chat-mode" role="radiogroup" aria-label="Table talk">
           <button v-for="option in CHAT_MODES" :key="option.id" type="button" role="radio" :aria-checked="chatMode === option.id"
@@ -1383,7 +1381,7 @@ onBeforeUnmount(() => {
       <div class="lobby-head">
         <p class="eyebrow">GAME CODE</p>
         <h1 class="code">{{ game.code }}</h1>
-        <p class="hint">Players open this app, choose <b>The Iron Throne</b>, and enter the code. {{ claimedCount }} of 7 houses claimed. {{ linked ? 'The Kingsroad · One stop per march.' : '' }}</p>
+        <p class="hint">Players open this app, choose <b>The Iron Throne</b>, and enter the code. {{ claimedCount }} of 7 houses claimed. {{ council ? 'Great Council · 12 rounds.' : linked ? 'Classic · One stop per march.' : '' }}</p>
         <button class="action-button inline" type="button" @click="copyLink">Copy join link</button>
       </div>
       <div class="house-grid">
@@ -1865,8 +1863,6 @@ button.chip.season:hover { border-color: #8a7b5c; }
 .map-world.gesturing { will-change: transform; }
 .map-world.camera-move { transition: transform .9s cubic-bezier(.2,.7,.2,1); }
 .map-world.camera-move.gesturing { transition: none; }
-.sound-button { min-width: 38px; padding-inline: 8px; }
-.sound-button[aria-pressed="false"] { opacity: .65; }
 .map-world > img { display: block; width: 100%; height: 100%; pointer-events: none; user-select: none; }
 /* Browsers snap images to whole pixels before the map's zoom is applied, which opens hairline gaps between
    tiles. Laying them out 16 times larger and shrinking the layer keeps the snapping too small to see. */

@@ -122,6 +122,29 @@ class ThronesGameTest {
         return r;
     }
 
+    @Test void newlyHostedClassicKeepsTheRoadsWithoutACouncil() {
+        Room r = council(2,1);
+        r.rulesVersion = WesterosRoutes.CLASSIC;
+        var board = game.routes.board(game,r,house(r,"stark"));
+        assertEquals(0,board.councilRound());
+        assertTrue(board.options().stream().anyMatch(o -> o.name().equals("White Harbor")));
+        game.endRound(r);
+        assertTrue(r.winners.isEmpty());
+        r.round++;
+        game.endRound(r);
+        assertTrue(r.winners.isEmpty());
+    }
+
+    @Test void parallelRoomsShareSnowWithoutModifyingOneAnothersTerrain() {
+        Room r = modern();
+        java.util.stream.IntStream.range(0,128).parallel().forEach(i -> {
+            Room other = new Room();
+            other.snowLine = 16 + i % 20;
+            assertTrue(game.terrain(other).size() > map.terrain().size());
+        });
+        assertEquals(map.terrain().size(),game.terrain(r).size());
+    }
+
     @Test void theGreatCouncilCrownsWhoeverIsClosest() {
         Room early = council(2,1);
         early.round -= 1;

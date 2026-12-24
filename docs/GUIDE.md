@@ -128,8 +128,8 @@ the header.
   since your last turn ended on this device.
 - **Sound effects:** dice, battle clashes, a horn for a captured stronghold,
   and themes for the Ring's fate are synthesized in the browser (no audio
-  files). They're off by default; the speaker button in the header turns them
-  on for that device.
+  files). They're off by default; the speaker button in the header has separate
+  **Music** and **Sound effects** switches for that device, in both games.
 - **Strongholds** show as keeps in their owner's color with one pip per
   garrison unit (hollow pips are lost units).
 - **TV mode** (host only): a larger, full-screen view whose map glides to the
@@ -191,13 +191,12 @@ Mount Doom is a small area: a move that ends within 2.5% of the map width of it
 there, including right after moving. Each opposing party on Mount Doom first
 fights him once, in turn order; if Frodo falls (his Hobbits are lost first)
 Sauron captures the Ring,
-and if he survives them all the Free Peoples win. On wide screens, the ♪ button in the
-game header plays background music: `frontend/public/music/theme.mp3` in the
-lobby and setup screens, and `frontend/public/music/ambience.mp3` during the
-campaign. It switches tracks as the screen changes, and each track resumes
-where it left off. That folder is kept out of git and deploys (add your own
-files locally); the button only appears where a file exists, and if one track
-is missing the other plays everywhere.
+and if he survives them all the Free Peoples win. Background music is
+synthesized in the browser for both games. Your own files in
+`frontend/public/music/` play instead where they exist: `theme.mp3` (War of the
+Ring lobby), `ambience.mp3` (War of the Ring campaign) and `winterfell.mp3`
+(The Iron Throne). Building with them there bundles them into the jar, so remove
+`frontend/dist/music` before packaging a copy other people can open. That folder is kept out of git and deploys.
 Movement, army damage, direct-contact attacks, stronghold capture, hidden
 positions, turn order, Ring capture/destruction, and victory are validated by
 the API. For an internet-hosted game, publish the frontend and API behind the
@@ -323,7 +322,7 @@ A second campaign on a map of Westeros and Essos. Choose **The Iron Throne** at
 the bottom of the War of the Ring home screen (or open `/?thrones=CODE`). Codes
 from either game can be typed into either Join box; the app opens the right one.
 
-The host sets the map width (2,250 miles by default). 2 to 7 houses play, each
+The host chooses Classic (no round limit) or Great Council (up to 12 rounds). Two to seven houses play, each
 claimed by a person on their own device or by a bot the host adds: House Stark,
 Lannister, Targaryen, Baratheon, Greyjoy, Tyrell or Martell. A player may choose
 which heir leads first. Houses nobody claims become neutral castles. The Dead are
@@ -337,12 +336,12 @@ it; the button of that name opens it again, with a link to the full rules. In sh
   Dead win if every living house falls, or if they hold every castle. Neutral
   castles start with small garrisons (1, or 2 for great seats and cities) so the
   map can be taken.
-- **New rules: The Kingsroad**, an option when hosting (classic rules stay the default):
+- **Both new campaign modes use the Kingsroad.**
   - March once a turn from one named place to a linked one, by land or sea. No movement points, and no
     trouble on the road. Storms close sea routes. Greyjoy sails between southern ports; dragons fly two links.
   - Win an assault on a garrison that still holds, and you can pay 2 gold for one more assault that turn.
   - Each army of the Dead stops growing at 8 units.
-  - **The Great Council** meets when round 12 ends. If nobody has won, it crowns the side missing the
+  - **Only in Great Council mode**, the Council meets when round 12 ends. If nobody has won, it crowns the side missing the
     fewest great seats (of 4 alone, 6 for two allies), then the most castles per house, then the most gold
     per house. Earlier turn order breaks a final tie. The Council passes over oathbreakers unless every
     side has one. If the Dead hold more great seats than the leader, winter wins.
@@ -354,7 +353,7 @@ it; the button of that name opens it again, with a link to the full rules. In sh
   seats and King's Landing, 4 at seats and cities, 3 elsewhere), and from the third in
   a row the castle pays 1 more gold. A castle that changes hands starts again; the
   castle's map card shows how long it has been held and what comes next.
-- **Movement and battle** work as in War of the Ring, with snow, desert, rivers,
+- **Legacy movement** in games saved before named routes works as in War of the Ring, with snow, desert, rivers,
   mountains, forest and Valyria's volcanic ground. Tap the map to plan a march;
   the bubble shows the cost. Armies sail from port to port, using the whole turn.
   The Greyjoys sail from any coast, and dragons fly. The Wall can only be crossed
@@ -651,12 +650,12 @@ In new Ring games taps within 0.9% of map width favor strongholds, then visible 
 
 In the lobby the host opens **Seat** to choose off, 1, 3, 5 or 10 minutes (new games default to 3, existing saves to off). The host can pause and resume there. The last 30 seconds light up on the active screen. A hard bot ends an expired turn, stopping safely if trouble is pending. After three consecutive misses a stand-in plays until you choose **Seat → Take back my seat**. That seat remains private.
 
-**Leave game** lets a bot play and opens the seat to new players. You can return from the same browser or recover with your private code until another person claims it. **Rejoin → Find free seats** shows only available roles. Original bots and host-released seats can be claimed too. The bot finishes an active turn. A browser holding another seat cannot claim one. The host can turn joining off in **Seat**. A server restart or long sleep can restart a clock.
+The back arrow, or **Seat → Back to start page**, leaves the screen but keeps your seat. **Let a bot play for me** lets a bot play and opens the seat to new players. You can return from the same browser or recover with your private code until another person claims it. **Rejoin → Find free seats** shows only available roles. Original bots and host-released seats can be claimed too. The bot finishes an active turn. A browser holding another seat cannot claim one. The host can turn joining off in **Seat**. A server restart or long sleep can restart a clock.
 
 ### Optional notifications
 
 Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY to a matching base64url Web Push key pair and VAPID_SUBJECT to a contact mailto URI in the host environment. Keep private keys out of Git. Missing settings hide push. The blueprint is unchanged.
 
-In Seat choose the events you want and tap **Notify me**. Clear all and save to stop. One browser receives alerts per seat. Recovering or transferring the seat clears delivery. A visible game suppresses alerts. Opening one takes you back to your seat. Messages contain no map positions or battle details.
+If alerts are off, a short guide opens after a player takes a seat, once per game and never over a tutorial or battle. It shows the steps for that device: allow the prompt, unblock a blocked browser, open the page outside a chat app, or on iPhone add the game to the Home Screen and move the seat there with one pasted code. **Seat > Show me how** opens it again. A device that already said yes gets them without being asked. In **Seat** choose the events you want. Clear all and save to stop; that device is not asked again. One browser receives alerts per seat. Recovering or transferring the seat clears delivery. A visible game suppresses alerts. A phone that is asleep or offline still gets them for up to an hour, or a minute for the one-minute warning. Opening one takes you back to your seat. Messages contain no map positions or battle details.
 
 On iPhone add the game to your Home Screen first. Have your game and recovery codes ready in case the installed app has separate cookies. iPhone notification settings control vibration. Alerts and countdowns cannot run while the free host sleeps.

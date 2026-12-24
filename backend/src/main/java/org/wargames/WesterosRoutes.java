@@ -8,6 +8,8 @@ import org.wargames.ThronesState.Room;
 /** Named routes on the painted board. Coordinates are always read from the map. */
 final class WesterosRoutes {
     static final int VERSION = 3;
+    static final int CLASSIC = 4;
+    static boolean council(Room room) { return room.rulesVersion == VERSION; }
     record Link(String a, String b, boolean sea) {}
     record Option(String name, String mode) {}
     record Board(List<Link> links, String here, List<Option> options, int pressCost, String breach, int councilRound) {}
@@ -129,7 +131,7 @@ final class WesterosRoutes {
         List<Option> options = here == null ? List.of() : legal(game,room,own).entrySet().stream()
             .map(e -> new Option(e.getKey(),e.getValue())).toList();
         return new Board(links, here == null ? null : here.name(), options, ThronesGame.PRESS_COST,
-            here == null ? null : own.breach, ThronesGame.COUNCIL_ROUND);
+            here == null ? null : own.breach, council(room) ? ThronesGame.COUNCIL_ROUND : 0);
     }
 
     /** Shortest path in turns, with the same first step the player could choose. */

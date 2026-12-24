@@ -13,12 +13,13 @@ const baseURL='http://127.0.0.1:18487'
  await p.getByRole('button',{name:/Host a/}).first().click()
  await p.locator('#host-name').fill('Table')
  if(await p.locator('.edition button').first().getAttribute('aria-pressed')!=='true')throw Error('Classic must be the default')
- await p.locator('.edition button').last().click()
+ const classic=t && width===375
+ if(!classic)await p.locator('.edition button').last().click()
  if(!t && width===375)await p.locator('#map-scale').fill('300')
  const created=p.waitForResponse(r=>r.url().endsWith(root)&&r.request().method()==='POST')
  await p.locator(t?'.host-card button[type=submit]':'.create-game-button').click()
  const lobby=await (await created).json()
- if(lobby.rulesVersion!==(t?3:2))throw Error('Wrong rules')
+ if(lobby.rulesVersion!==(classic?4:t?3:2))throw Error('Wrong rules')
  const code=lobby.code
  for(const seat of t?['stark','lannister']:lobby.seats.map(s=>s.id)){
  await post('/'+code+'/join',{playerName:'Test '+seat,characterId:seat,houseId:seat})
@@ -42,7 +43,7 @@ const baseURL='http://127.0.0.1:18487'
  await guide.waitFor()
  await shot('guide')
  if(t){
-  if(!(await guide.innerText()).includes('Great Council'))throw Error('Missing Council')
+  if((await guide.innerText()).includes('Great Council')===classic)throw Error('Wrong Council rule')
   await guide.getByText('Next',{exact:true}).click()
   if(!(await guide.innerText()).includes('March one stop'))throw Error('Missing named march')
   for(let i=0;i<2;i++)await guide.getByText('Next',{exact:true}).click()

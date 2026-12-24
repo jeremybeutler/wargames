@@ -11,6 +11,7 @@ import java.util.function.*;
 import nl.martijndwars.webpush.AbstractPushService;
 import nl.martijndwars.webpush.Encoding;
 import nl.martijndwars.webpush.Notification;
+import nl.martijndwars.webpush.Urgency;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -130,7 +131,7 @@ class GamePush {
             if ("minute".equals(alert.type) && (fresh.clock.deadline != snapshot.clock.deadline
                 || fresh.clock.deadline <= now)) return;
             var data = json.writeValueAsBytes(Map.of("type",alert.type,"url","/?"+game+"="+code+"&seat="+seat));
-            int status = client.send(sender.prepare(sub,data),HttpResponse.BodyHandlers.discarding()).statusCode();
+            int status = client.send(sender.prepare(sub,data,keepFor(alert.type)),HttpResponse.BodyHandlers.discarding()).statusCode();
             if (status == 404 || status == 410) BotScheduler.withLock(code, () -> {
                 expire.accept(seat,sub);
                 return null;
@@ -140,10 +141,14 @@ class GamePush {
         }
     }
 
+    /** Seconds a phone that is asleep or offline can still receive an alert. A one-minute warning is useless later. */
+    static int keepFor(String type) { return "minute".equals(type) ? 60 : 3600; }
+
     static class Sender extends AbstractPushService<Sender> {
         Sender(String pub, String priv, String subject) throws Exception { super(pub,priv,subject); }
-        java.net.http.HttpRequest prepare(Subscription sub, byte[] payload) throws Exception {
-            var message = new Notification(sub.endpoint,sub.p256dh,sub.auth,payload,60);
+        java.net.http.HttpRequest prepare(Subscription sub, byte[] payload, int seconds) throws Exception {
+            var message = Notification.builder().endpoint(sub.endpoint).userPublicKey(sub.p256dh)
+                .userAuth(sub.auth).payload(payload).ttl(seconds).urgency(Urgency.HIGH).build();
             var encoded = prepareRequest(message,Encoding.AES128GCM);
             var request = java.net.http.HttpRequest.newBuilder(URI.create(sub.endpoint)).timeout(Duration.ofSeconds(8));
             encoded.getHeaders().forEach(request::header);

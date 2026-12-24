@@ -70,7 +70,8 @@ public class ThronesGameController {
         // There is no round limit any more, and the server always plays the Dead.
         Room room = game.create(generateCode(), name, SeatSessions.hash(secret), miles, 0, true, Instant.now().toString());
         room.chatMode = ChatService.mode(request.chatMode());
-        room.rulesVersion = request.linked() ? WesterosRoutes.VERSION : 2;
+        // The original Kingsroad hosting flag selects the twelve-round Council variant.
+        room.rulesVersion = request.linked() ? WesterosRoutes.VERSION : WesterosRoutes.CLASSIC;
         room.clock.minutes = TurnClock.DEFAULT_MINUTES;
         save(room);
         SeatSessions.issue(http, response, API_PATH, room.code, SeatSessions.HOST_SEAT, secret);

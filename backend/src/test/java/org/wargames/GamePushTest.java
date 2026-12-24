@@ -31,7 +31,10 @@ class GamePushTest {
             encoder.encodeToString(Utils.encode((ECPublicKey)device.getPublic())),
             encoder.encodeToString(new byte[16]), GamePush.TYPES);
         assertTrue(GamePush.valid(sub));
-        var req = new GamePush.Sender(pub,priv,"mailto:test@example.org").prepare(sub,"{}".getBytes());
+        var req = new GamePush.Sender(pub,priv,"mailto:test@example.org").prepare(sub,"{}".getBytes(),GamePush.keepFor("turn"));
+        assertEquals("3600",req.headers().firstValue("ttl").orElseThrow());
+        assertEquals("high",req.headers().firstValue("urgency").orElseThrow());
+        assertEquals(60,GamePush.keepFor("minute"));
         assertTrue(req.headers().firstValue("authorization").isPresent());
         assertEquals("aes128gcm",req.headers().firstValue("content-encoding").orElseThrow());
         var room = new GameSessionController.Room();

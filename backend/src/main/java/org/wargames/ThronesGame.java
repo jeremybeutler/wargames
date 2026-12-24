@@ -3,7 +3,7 @@ package org.wargames;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -43,7 +43,7 @@ final class ThronesGame {
      * plays them one paced turn at a time through BotScheduler, like any other bot.
      */
     boolean inlineAi = true;
-    private final Map<Double, List<TerrainRegion>> snowCache = new HashMap<>();
+    private final Map<Double, List<TerrainRegion>> snowCache = new ConcurrentHashMap<>();
 
     static final int PRESS_COST = 2, DEAD_LIMIT = 8;
     /** The Kingsroad ends here: the Great Council crowns whoever is closest to their goal. */
@@ -1435,7 +1435,7 @@ final class ThronesGame {
         }
         if (!winners.isEmpty()) declare(room, winners.stream().map(m -> m.id).toList(),
             winners.stream().map(m -> m.name).collect(Collectors.joining(" and ")) + " won with " + best + " great seats.");
-        else if (WesterosRoutes.enabled(room) && room.round >= COUNCIL_ROUND) greatCouncil(room, living, deadIds);
+        else if (WesterosRoutes.council(room) && room.round >= COUNCIL_ROUND) greatCouncil(room, living, deadIds);
     }
 
     /**

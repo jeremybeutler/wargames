@@ -42,3 +42,9 @@ Preserved the first campaign version as ad9f52a. Applied only the reviewed diffe
 170 Maven tests, Vite build and the worker test passed. scripts/check-campaigns.cjs hosted both options in Chrome at 375×812 and 1280×812, checked returning Classic players get the new guides once, reloaded, marched to White Harbor, rallied at Weathertop and started a partial march toward Black Gate. Classic also passed phone checks down to 360×440. Screenshots are in backend/target/check/verified*.png locally.
 
 Claude’s separate uncommitted alert and audio work remains in its checkout. Its build, 170 backend tests and simulated device guidance and reopening checks passed. No physical phones, live push, audio playback or group playtest. Earlier balance runs are Claude’s recorded results.
+
+## Classic named routes, audio and alerts
+
+New Thrones games use named destinations, route planning, the siege follow-up and capped Dead. Classic (v4) has no Council. The optional Council (v3) ends after 12 rounds. Saved games keep their rules. Simultaneous starts reproduced a snow cache exception, fixed with a concurrent map. Ported Claude’s existing audio and alert work, fixed completed-seat reopening and stale guide callbacks. The source checkout is untouched.
+
+172 backend tests, Vite, the worker test and both Chrome test scripts passed at 375 and 1280 for both games. Checked a Classic and Council march, both Ring journeys, effects scheduling, independent switches, reload, simulated consent, subscriptions, test alerts, opt-out and standalone reopening. No live push, physical speakers or physical iPhone. Existing local MP3 files and notification keys are excluded.
