@@ -685,7 +685,7 @@ async function loadTiles() {
 
 // ------------------------------------------------------------------ API
 async function api(path, options = {}) {
-  const headers = { 'Content-Type': 'application/json', ...(seat.value ? { 'X-Game-Seat': seat.value } : {}), ...(options.headers || {}) }
+  const headers = { 'Content-Type': 'application/json', 'X-Visible': document.hidden ? '0' : '1', ...(seat.value ? { 'X-Game-Seat': seat.value } : {}), ...(options.headers || {}) }
   const response = await fetch(path, { signal:AbortSignal.timeout(15000), ...options, headers })
   const type = response.headers.get('content-type') || ''
   const payload = type.includes('json') ? await response.json() : await response.text()

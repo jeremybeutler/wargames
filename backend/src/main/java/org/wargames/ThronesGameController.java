@@ -77,6 +77,34 @@ public class ThronesGameController {
         return view(room, SeatSessions.HOST_SEAT);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private GamePush push;
+
+    @GetMapping("/{code}/push")
+    public java.util.Map<String,Object> pushInfo(@PathVariable String code, HttpServletRequest http) {
+        Room room = load(code);
+        String seat = authenticate(room,http);
+        if (seat == null) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        var sub = room.access.subscriptions.get(seat);
+        return java.util.Map.of("key",push.key(),"types",sub == null ? List.of() : sub.types());
+    }
+
+    @PostMapping("/{code}/push")
+    @Transactional
+    public void subscribe(@PathVariable String code, HttpServletRequest http, @RequestBody GamePush.Subscription sub) {
+        Room room = load(code);
+        String seat = authenticate(room,http);
+        if (seat == null || push.key().isBlank()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if (sub.types() != null && sub.types().isEmpty()) room.access.subscriptions.remove(seat);
+        else if (GamePush.valid(sub)) room.access.subscriptions.put(seat,sub);
+        else throw badRequest("Invalid subscription.");
+        save(room);
+    }
+
+    private GamePush.State pushState(Room room) {
+        return new GamePush.State(room.access,room.clock,!room.winners.isEmpty());
+    }
+
     @PostMapping("/{code}/clock")
     @Transactional
     public TurnClock.View configure(@PathVariable String code, @RequestBody TurnClock.Settings settings,
@@ -105,6 +133,7 @@ public class ThronesGameController {
             HttpServletRequest http, HttpServletResponse response) {
         Room room = load(code);
         String seat = room.access.recover(body.recovery());
+        room.access.subscriptions.remove(seat);
         String secret = SeatSessions.newSecret();
         if ("host".equals(seat)) room.hostTokenHash = SeatSessions.hash(secret);
         else {
@@ -140,6 +169,7 @@ public class ThronesGameController {
         player.playerName = cleanName(body.name());
         player.bot = null;
         room.clock.claim(player.id);
+        room.access.subscriptions.remove(player.id);
         room.access.stops.remove(player.id);
         String fresh = room.access.issue(player.id);
         room.events.add(player.playerName + " took over " + player.name + ".");
@@ -163,6 +193,7 @@ public class ThronesGameController {
             room.events.add("The host released " + player.name + " to a bot.");
         }
         room.access.hashes.remove(player.id);
+        room.access.subscriptions.remove(player.id);
         if ("lobby".equals(room.status)) player.claimed = false;
         save(room);
     }
@@ -175,6 +206,7 @@ public class ThronesGameController {
         if (seat == null && !"lobby".equals(room.status)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "A seat on this device is required.");
         }
+        push.presence(room.code,seat,http.getHeader("X-Visible"));
         if (syncClock(room)) save(room);
         else scheduleBots(room);
         return view(room, seat);
@@ -424,9 +456,7 @@ public class ThronesGameController {
         return act(code, http, (room, house) -> game.usePower(room, house, request.targetId()));
     }
 
-    // Invitations can be sent and answered at any time, even while a bot is taking its turn, so
-    // they run under that game's lock (not one transaction): the load and the save can't
-    // interleave with a bot's.
+    // GameGuard holds the game lock through transaction commit, including out-of-turn offers.
     @PostMapping("/{code}/truce")
     @Transactional
     public ThronesView truce(@PathVariable String code, @RequestBody CoalitionRequest request, HttpServletRequest http) {
@@ -434,15 +464,15 @@ public class ThronesGameController {
     }
 
     @PostMapping("/{code}/coalitions/invite")
+    @Transactional
     public ThronesView invite(@PathVariable String code, @RequestBody CoalitionRequest request, HttpServletRequest http) {
-        return BotScheduler.withLock(code.toUpperCase(Locale.ROOT), () -> act(code, http, (room, house) ->
-            game.invite(room, house, request.houseId(), Boolean.TRUE.equals(request.royal())), false));
+        return act(code, http, (room, house) -> game.invite(room, house, request.houseId(), Boolean.TRUE.equals(request.royal())), false);
     }
 
     @PostMapping("/{code}/coalitions/respond")
+    @Transactional
     public ThronesView respond(@PathVariable String code, @RequestBody CoalitionRequest request, HttpServletRequest http) {
-        return BotScheduler.withLock(code.toUpperCase(Locale.ROOT), () -> act(code, http, (room, house) ->
-            game.respond(room, house, request.houseId(), Boolean.TRUE.equals(request.accept())), false));
+        return act(code, http, (room, house) -> game.respond(room, house, request.houseId(), Boolean.TRUE.equals(request.accept())), false);
     }
 
     @PostMapping("/{code}/coalitions/leave")
@@ -530,12 +560,19 @@ public class ThronesGameController {
             var player = game.current(room);
             if (room.clock.effectiveBot(seat,player.bot) != null) return;
             room.clock.miss(room.events);
+            if (room.clock.covered.contains(seat)) room.access.alert(seat,"cover");
             finishBot(room, player);
         });
     }
 
     private void save(Room room) {
-        syncClock(room);
+        boolean changed = syncClock(room);
+        String code = room.code;
+        if (push != null) push.saved(code,"thrones",pushState(room),changed,
+            () -> pushState(load(code)), (id,sub) -> transactions.executeWithoutResult(tx -> {
+                Room fresh = load(code);
+                if (fresh.access.subscriptions.remove(id,sub)) save(fresh);
+            }));
         if (room.events.size() > 400) room.events = new java.util.ArrayList<>(room.events.subList(room.events.size() - 300, room.events.size()));
         try {
             games.save(new GameSession(room.code, objectMapper.writeValueAsString(room), GameSession.IRON_THRONE));

@@ -637,3 +637,11 @@ In new Ring games taps within 0.9% of map width favor strongholds, then visible 
 In the lobby the host opens **Seat** to choose off, 1, 3, 5 or 10 minutes (new games default to 3, existing saves to off). The host can pause and resume there. The last 30 seconds light up on the active screen. A hard bot ends an expired turn, stopping safely if trouble is pending. After three consecutive misses a stand-in plays until you choose **Seat → Take back my seat**. That seat remains private.
 
 **Leave game** lets a bot play and opens the seat to new players. You can return from the same browser or recover with your private code until another person claims it. **Rejoin → Find free seats** shows only available roles. Original bots and host-released seats can be claimed too. The bot finishes an active turn. A browser holding another seat cannot claim one. The host can turn joining off in **Seat**. A server restart or long sleep can restart a clock.
+
+### Optional notifications
+
+Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY to a matching base64url Web Push key pair and VAPID_SUBJECT to a contact mailto URI in the host environment. Keep private keys out of Git. Missing settings hide push. The blueprint is unchanged.
+
+In Seat choose the events you want and tap **Notify me**. Clear all and save to stop. One browser receives alerts per seat. Recovering or transferring the seat clears delivery. A visible game suppresses alerts. Opening one takes you back to your seat. Messages contain no map positions or battle details.
+
+On iPhone add the game to your Home Screen first. Have your game and recovery codes ready in case the installed app has separate cookies. iPhone notification settings control vibration. Alerts and countdowns cannot run while the free host sleeps.

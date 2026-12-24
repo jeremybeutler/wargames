@@ -509,6 +509,7 @@ final class ThronesGame {
         }
         House winner = result.attackerWon() ? attacker : defender;
         House loser = result.attackerWon() ? defender : attacker;
+        room.access.alert(defender.id,"attack");
         BattleLog log = log(room, attacker, defender.id, defender.leader + " (" + defender.name + ")", result,
             attackModifier, defenseModifier);
         log.tactic = tactic == Battle.Tactic.ASSAULT ? null : tactic.label;
@@ -544,6 +545,7 @@ final class ThronesGame {
         attacker.shaken = false;
         reveal(room, attacker);
         if (ThronesRules.isDead(castle.owner)) forge(room, attacker);
+        room.access.alert(castle.owner,"attack");
         BattleLog log = log(room, attacker, castle.id, castle.name, result, attackModifier, defenseModifier);
         String outcome;
         if (result.attackerWon()) {
@@ -861,6 +863,7 @@ final class ThronesGame {
         if (accept == null) {
             if (room.truces.contains(offer) || room.truces.contains(reverse)) throw new RuleException("Offer pending.");
             room.truces.add(offer);
+            room.access.alert(target,"offer");
             room.events.add(actor.name + " offered a truce to " + other.name + ".");
             if (room.clock.effectiveBot(other.id, other.bot) != null) truce(room, other, actor.id, !close(room, actor.id));
         } else {
@@ -907,6 +910,7 @@ final class ThronesGame {
             from.powerUsed = true;
         }
         room.invites.add(new Invite(from.id, to.id, royal));
+        room.access.alert(to.id,"offer");
         room.events.add(from.name + " invited " + to.name + (royal ? " to a Royal Wedding." : " to join forces."));
         if (room.clock.effectiveBot(to.id, to.bot) != null) respond(room, to, from.id, ThronesBot.acceptsInvitation(this, room, to, from, random));
     }

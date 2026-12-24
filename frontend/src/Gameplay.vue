@@ -597,7 +597,7 @@ function tileMapMarkers(markers) {
 }
 
 async function apiRequest(url, options = {}) {
-  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) }
+  const headers = { 'Content-Type': 'application/json', 'X-Visible': document.hidden ? '0' : '1', ...(options.headers || {}) }
   const response = await fetch(url, { signal:AbortSignal.timeout(15000), ...options, headers })
   const contentType = response.headers.get('content-type') || ''
   const payload = contentType.includes('json') ? await response.json() : await response.text()

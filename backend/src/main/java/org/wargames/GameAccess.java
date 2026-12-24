@@ -5,6 +5,15 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 public class GameAccess {
+    public Map<String,GamePush.Subscription> subscriptions = new HashMap<>();
+    public boolean announced;
+    public long warnAt;
+    final transient Set<GamePush.Alert> alerts = new HashSet<>();
+
+    void alert(String id, String type) {
+        if (subscriptions.containsKey(id)) alerts.add(new GamePush.Alert(id,type));
+    }
+
     public Map<String,String> hashes = new HashMap<>();
     public Map<String,Stop> stops = new HashMap<>();
     public record Stop(double x, double y, boolean trouble) {}

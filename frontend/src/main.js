@@ -4,3 +4,7 @@ import './style.css'
 import './theme.css'
 
 createApp(App).mount('#app')
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).catch(()=>{})
+}

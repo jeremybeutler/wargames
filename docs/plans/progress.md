@@ -18,3 +18,7 @@ Local master passed 143 Maven tests and the Vite build. Played into four fresh c
 ## Phase 4
 
 156 tests and build passed. Chrome 360×440 reproduction: scroll to the bottom of picker, lobby or Houses. Bottom at 540px, tutorial 514px tall and rules unreachable. After fix bottom 440, tutorial scrolls within 408 and opens rules. Checked both games at 1280×812, 375×812, 360×640 and 360×440 including chat focus (final4 screenshots). Ring fit already. No physical keyboards, iPhone or Android. Did not force battle/victory overlays.
+
+## Phase 5
+
+158 Maven tests, Vite and Node worker test passed. Temporary keys verified offline encryption and signing. Both games and Chrome sizes confirmed active worker, empty cache, default permission and hidden controls without keys, plus recovery and racing claims. One receiving browser per seat, 60-second TTL. Automatic review rejected blueprint inclusion under the no-Render instruction, so only the guide documents variables. No live push, physical vibration or iPhone testing.

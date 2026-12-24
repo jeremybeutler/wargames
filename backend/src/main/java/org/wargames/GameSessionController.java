@@ -165,6 +165,34 @@ public class GameSessionController {
         return view(room, SeatSessions.HOST_SEAT);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private GamePush push;
+
+    @GetMapping("/{code}/push")
+    public java.util.Map<String,Object> pushInfo(@PathVariable String code, HttpServletRequest http) {
+        Room room = loadRoom(code);
+        String seat = authenticate(room,http);
+        if (seat == null) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        var sub = room.access.subscriptions.get(seat);
+        return java.util.Map.of("key",push.key(),"types",sub == null ? List.of() : sub.types());
+    }
+
+    @PostMapping("/{code}/push")
+    @Transactional
+    public void subscribe(@PathVariable String code, HttpServletRequest http, @RequestBody GamePush.Subscription sub) {
+        Room room = loadRoom(code);
+        String seat = authenticate(room,http);
+        if (seat == null || push.key().isBlank()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if (sub.types() != null && sub.types().isEmpty()) room.access.subscriptions.remove(seat);
+        else if (GamePush.valid(sub)) room.access.subscriptions.put(seat,sub);
+        else throw badRequest("Invalid subscription.");
+        save(room);
+    }
+
+    private GamePush.State pushState(Room room) {
+        return new GamePush.State(room.access,room.clock,room.winner != null);
+    }
+
     @PostMapping("/{code}/clock")
     @Transactional
     public TurnClock.View configure(@PathVariable String code, @RequestBody TurnClock.Settings settings,
@@ -193,6 +221,7 @@ public class GameSessionController {
             HttpServletRequest http, HttpServletResponse response) {
         Room room = loadRoom(code);
         String seat = room.access.recover(body.recovery());
+        room.access.subscriptions.remove(seat);
         String secret = SeatSessions.newSecret();
         if ("host".equals(seat)) room.hostTokenHash = SeatSessions.hash(secret);
         else {
@@ -228,6 +257,7 @@ public class GameSessionController {
         player.playerName = cleanName(body.name());
         player.bot = null;
         room.clock.claim(player.id);
+        room.access.subscriptions.remove(player.id);
         room.access.stops.remove(player.id);
         String fresh = room.access.issue(player.id);
         room.events.add(player.playerName + " took over " + player.name + ".");
@@ -251,6 +281,7 @@ public class GameSessionController {
             room.events.add("The host released " + player.name + " to a bot.");
         }
         room.access.hashes.remove(player.id);
+        room.access.subscriptions.remove(player.id);
         save(room);
     }
 
@@ -262,6 +293,7 @@ public class GameSessionController {
         if (seat == null && !"lobby".equals(room.status)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "A seat on this device is required.");
         }
+        push.presence(room.code,seat,http.getHeader("X-Visible"));
         if (syncClock(room)) save(room);
         else scheduleBots(room);
         return view(room, seat);
@@ -1111,6 +1143,7 @@ public class GameSessionController {
             if (loser == attacker) repelled(room, attacker, tactic);
             else applyLoss(room, loser);
         }
+        room.access.alert(defender.id,"attack");
         room.lastBattle = BattleLog.of(room, attacker, defender.id, defender.name, defender.units,
             defender.initialUnits, !defender.alive, result, null);
         room.lastBattle.notes = new ArrayList<>(matchup.notes());
@@ -1141,6 +1174,9 @@ public class GameSessionController {
         attacker.shaken = false;
         Battle.Result result = Battle.roll(matchup.attackDice(), matchup.attackModifier(),
             matchup.defenseDice(), matchup.defenseModifier(), d6);
+        for (Party guard : room.parties) {
+            if (guard.team.equals(objective.owner)) room.access.alert(guard.id,"attack");
+        }
         boolean captured = result.attackerWon() && objective.units == 0;
         reveal(room, attacker);
         String outcome;
@@ -1522,12 +1558,19 @@ public class GameSessionController {
             var player = currentTurnParty(room);
             if (room.clock.effectiveBot(seat,player.bot) != null) return;
             room.clock.miss(room.events);
+            if (room.clock.covered.contains(seat)) room.access.alert(seat,"cover");
             finishBot(room, player);
         });
     }
 
     private void save(Room room) {
-        syncClock(room);
+        boolean changed = syncClock(room);
+        String code = room.code;
+        if (push != null) push.saved(code,"game",pushState(room),changed,
+            () -> pushState(loadRoom(code)), (id,sub) -> transactions.executeWithoutResult(tx -> {
+                Room fresh = loadRoom(code);
+                if (fresh.access.subscriptions.remove(id,sub)) save(fresh);
+            }));
         Chronicle.update(room);
         try {
             games.save(new GameSession(room.code, objectMapper.writeValueAsString(room)));

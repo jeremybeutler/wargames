@@ -1,4 +1,5 @@
 <script setup>
+import PushSettings from './PushSettings.vue'
 import { computed, ref, watch } from 'vue'
 import { tripInfo } from './poll'
 const props = defineProps(['game','seat','code','kind','offline','lost','player','canMove'])
@@ -94,6 +95,7 @@ defineExpose({open})
           <button v-else @click="leave">Leave game</button>
         </section>
         <p v-if="clock?.minutes">When time runs out a hard bot finishes your turn. After three misses, use Seat to take back control.</p>
+        <PushSettings :key="code+seat" :base="'/api/'+kind+'/'+code" :seat="seat" />
         <p>Keep the game code and private recovery code together. Creating a new code cancels the last one.</p>
         <button @click="run('recovery',{})">Create recovery code</button>
         <p v-if="issued"><code>{{ issued }}</code> <button @click="navigator.clipboard.writeText(issued)">Copy</button></p>
