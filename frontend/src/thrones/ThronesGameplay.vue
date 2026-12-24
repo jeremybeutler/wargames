@@ -78,7 +78,7 @@ const houses = computed(() => game.value?.houses || [])
 const own = computed(() => houses.value.find(house => house.id === game.value?.ownHouseId) || null)
 const active = computed(() => houses.value.find(house => house.id === game.value?.activeHouse) || null)
 const isHost = computed(() => Boolean(game.value?.host))
-const isMyTurn = computed(() => game.value?.status === 'campaign' && Boolean(own.value) && game.value.activeHouse === own.value.id)
+const isMyTurn = computed(() => !game.value?.clock?.paused && !game.value?.clock?.covered && !game.value?.clock?.finishing && game.value?.status === 'campaign' && Boolean(own.value) && game.value.activeHouse === own.value.id)
 const over = computed(() => game.value?.status === 'over')
 
 function house(id) {
@@ -825,7 +825,7 @@ function findGame() {
     seat.value = ''
     code.value = wanted
     const found = await api(API+'/'+encodeURIComponent(wanted)).catch(e => { if(e.status!==403) throw e; return {} })
-    if (found.status !== 'lobby') return seatMenu.value.open()
+    if (found.status !== 'lobby') return seatMenu.value.open(true)
     game.value = found
     code.value = found.code
     view.value = 'seat'

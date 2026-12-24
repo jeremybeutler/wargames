@@ -24,26 +24,51 @@ async function call(action, data) {
   })
   if (!r.ok) throw Error(r.status===429 ? 'Try again in one minute.' : 'Check your code, seat and name.')
   const result = r.status===204 ? {} : await r.text().then(v=>v ? JSON.parse(v) : {})
+  if (result.seat && result.recovery) {
+    window.prompt('Save your new private recovery code for '+code, result.recovery)
+  }
   if (result.seat) location.assign('/?'+(kind==='games'?'game':'thrones')+'='+code+'&seat='+result.seat)
   if (result.recovery) issued.value = result.recovery
-  if (action==='open') available.value = result
+  if (action==='open') {
+    available.value = result
+    if (!result.length) message.value = 'No seats available.'
+  }
+  if (action==='clock') {
+    message.value = 'Saved'
+    window.dispatchEvent(new Event('online'))
+  }
   if (action==='release') message.value = 'Seat released.'
 }
 function run(action,data) { return call(action,data).catch(e=>message.value=e.message) }
-function open() {
+function open(find = false) {
   wanted.value = props.code || ''
   available.value = []
   message.value = ''
   panel.value.showModal()
+  if (find === true) run("open")
 }
 const navigator = window.navigator
 function release(p) {
   if (confirm('Release '+p.name+' and cancel their access?')) run('release',{seat:p.id})
 }
+const clock = computed(()=>props.game?.clock)
+const playing = computed(()=>props.game?.status==='campaign' && !props.game?.winner)
+const urgent = computed(()=>props.seat === (props.game?.activeHouse || props.game?.activeCharacter) && clock.value?.seconds <= 30)
+const time = computed(()=>{
+  if (!playing.value || !clock.value) return ''
+  if (clock.value.paused) return 'Paused'
+  if (clock.value.covered) return 'Return'
+  if (clock.value.finishing) return 'Bot finishing'
+  const seconds = clock.value.seconds
+  return clock.value.minutes ? Math.floor(seconds/60)+'∶'+String(seconds%60).padStart(2,'0') : ''
+})
+function leave() {
+  if (confirm('A bot will play. Anyone with the game code may take this seat if joining is enabled. Leave?')) run('clock',{action:'leave'})
+}
 defineExpose({open})
 </script>
 <template>
-  <button type="button" class="seat-tools" @click="open">{{ held ? 'Seat' : 'Rejoin' }}</button>
+  <button type="button" class="seat-tools" :class="{urgent:urgent && time}" @click="open()">{{ held ? 'Seat' : 'Rejoin' }}<small v-if="time" style="display:block">{{ time }}</small></button>
   <Teleport to="body">
     <div class="seat-alert" v-if="offline || trip" role="status">
       <span v-if="offline">Reconnecting…</span>
@@ -55,6 +80,20 @@ defineExpose({open})
       <button style="float:right" @click="panel.close()">Close</button>
       <h3>{{ held ? 'My seat · '+code : 'Rejoin a game' }}</h3>
       <template v-if="held">
+        <section v-if="clock && game.host">
+          <label v-if="game.status==='lobby'">Turn clock
+            <select :value="clock.minutes" @change="run('clock',{minutes:Number($event.target.value)})">
+              <option v-for="m in [0,1,3,5,10]" :key="m" :value="m">{{ m ? m+' min' : 'Off' }}</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" :checked="clock.joining" @change="run('clock',{joining:$event.target.checked})">Allow mid-game joining</label>
+          <button v-if="playing" @click="run('clock',{paused:!clock.paused})">{{ clock.paused ? 'Resume' : 'Pause' }}</button>
+        </section>
+        <section v-else-if="playing && clock">
+          <button v-if="clock.covered" @click="run('clock',{action:'return'})">Take back my seat</button>
+          <button v-else @click="leave">Leave game</button>
+        </section>
+        <p v-if="clock?.minutes">When time runs out a hard bot finishes your turn. After three misses, use Seat to take back control.</p>
         <p>Keep the game code and private recovery code together. Creating a new code cancels the last one.</p>
         <button @click="run('recovery',{})">Create recovery code</button>
         <p v-if="issued"><code>{{ issued }}</code> <button @click="navigator.clipboard.writeText(issued)">Copy</button></p>
@@ -82,6 +121,7 @@ defineExpose({open})
   </Teleport>
 </template>
 <style>
+.seat-tools.urgent{background:#972b1a;color:white}
 .seat-tools,.seat-panel button,.seat-alert button{background:#30291d;color:#ffe2a1;border:1px solid #a38249;border-radius:6px;padding:6px;cursor:pointer}
 .seat-panel,.seat-alert{background:#151916;color:#f5e9cf;border:1px solid #a38249;border-radius:10px;padding:16px;font:16px/1.45 system-ui;max-width:min(92vw,380px)}
 .seat-panel{margin:auto;max-height:88dvh;overflow:auto}

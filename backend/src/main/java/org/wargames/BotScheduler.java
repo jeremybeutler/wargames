@@ -61,12 +61,24 @@ public class BotScheduler {
         pending.putIfAbsent(code, new Pending(System.currentTimeMillis() + delay, turn));
     }
 
+    private final Map<String, Pending> deadlines = new ConcurrentHashMap<>();
+
+    void deadline(String code, long due, Consumer<String> task) {
+        if (due == 0) deadlines.remove(code);
+        else deadlines.put(code, new Pending(due, task));
+    }
+
     boolean isScheduled(String code) {
         return pending.containsKey(code);
     }
 
     @Scheduled(fixedDelay = 400)
     void tick() {
+        process(deadlines);
+        process(pending);
+    }
+
+    private void process(Map<String, Pending> pending) {
         long now = System.currentTimeMillis();
         for (Map.Entry<String, Pending> entry : pending.entrySet()) {
             if (entry.getValue().dueAt() > now) continue;

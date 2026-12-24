@@ -40,7 +40,7 @@ final class ThronesBot {
         this.room = room;
         this.bot = bot;
         this.random = random;
-        this.hard = HARD.equals(bot.bot);
+        this.hard = !EASY.equals(bot.bot);
     }
 
     static void playTurn(ThronesGame game, ThronesMap map, Room room, House bot, Random random) {
@@ -68,10 +68,10 @@ final class ThronesBot {
     static boolean acceptsInvitation(ThronesGame game, Room room, House bot, House from, Random random) {
         if (!game.eligible(room, bot, from) || !bot.alive || !from.alive) return false;
         if (game.winter(room)) return true;
-        boolean deadNear = room.houses.stream().anyMatch(other -> other.alive && ThronesRules.isDead(other.id)
+        boolean deadNear = room.houses.stream().anyMatch(other -> other.alive && !other.hidden && ThronesRules.isDead(other.id)
             && ThronesMap.distance(other.x, other.y, bot.x, bot.y) < 20);
         if (deadNear) return true;
-        int threat = room.houses.stream().filter(other -> other.alive && other != bot && other != from
+        int threat = room.houses.stream().filter(other -> other.alive && !other.hidden && other != bot && other != from
                 && !game.allied(room, bot.id, other.id) && !ThronesRules.isDead(other.id)
                 && ThronesMap.distance(other.x, other.y, bot.x, bot.y) < 15)
             .mapToInt(other -> other.units).sum();

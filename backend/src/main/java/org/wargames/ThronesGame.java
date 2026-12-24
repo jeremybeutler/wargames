@@ -862,7 +862,7 @@ final class ThronesGame {
             if (room.truces.contains(offer) || room.truces.contains(reverse)) throw new RuleException("Offer pending.");
             room.truces.add(offer);
             room.events.add(actor.name + " offered a truce to " + other.name + ".");
-            if (other.bot != null) truce(room, other, actor.id, !close(room, actor.id));
+            if (room.clock.effectiveBot(other.id, other.bot) != null) truce(room, other, actor.id, !close(room, actor.id));
         } else {
             if (!room.truces.remove(reverse)) throw new RuleException("No offer pending.");
             if (accept) room.truces.add(new ThronesState.Truce(target, actor.id, room.round + TRUCE - 1));
@@ -908,7 +908,7 @@ final class ThronesGame {
         }
         room.invites.add(new Invite(from.id, to.id, royal));
         room.events.add(from.name + " invited " + to.name + (royal ? " to a Royal Wedding." : " to join forces."));
-        if (to.bot != null) respond(room, to, from.id, ThronesBot.acceptsInvitation(this, room, to, from, random));
+        if (room.clock.effectiveBot(to.id, to.bot) != null) respond(room, to, from.id, ThronesBot.acceptsInvitation(this, room, to, from, random));
     }
 
     void respond(Room room, House to, String fromId, boolean accept) {

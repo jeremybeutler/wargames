@@ -213,7 +213,7 @@ const ownParty = computed(() =>
   game.value?.parties.find(party => party.id === game.value.ownCharacterId) || null)
 const activeParty = computed(() =>
   game.value?.parties.find(party => party.id === game.value.activeCharacter) || null)
-const isMyTurn = computed(() =>
+const isMyTurn = computed(() => !game.value?.clock?.paused && !game.value?.clock?.covered && !game.value?.clock?.finishing &&
   Boolean(ownParty.value && activeParty.value?.id === ownParty.value.id && ownParty.value.alive
     && !game.value.winner))
 const freeSeats = computed(() =>
@@ -783,7 +783,7 @@ async function findGame() {
       return
     }
     const room = await apiRequest(`/api/games/${encodeURIComponent(wanted)}`).catch(e => { if(e.status!==403) throw e; return {} })
-    if (room.status !== "lobby") return seatMenu.value.open()
+    if (room.status !== "lobby") return seatMenu.value.open(true)
     game.value = room
     code.value = room.code
     currentView.value = 'seat'

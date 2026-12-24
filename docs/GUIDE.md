@@ -631,3 +631,9 @@ python scripts/download_map_assets.py
 Open Seat to create and copy a private recovery code. Save it with the game code. Rejoin on any device with both codes. Recovery signs the old browser out. The host can release a lost seat. Temporary outages retry after 2, 4, 8 and then 15 seconds. After 16 failed attempts per minute the server limits unauthenticated lookups by address and game. It uses the direct peer unless an operator verifies the proxy chain and sets the JVM property game.trustedProxyHops to its length (counted from the right).
 
 In new Ring games taps within 0.9% of map width favor strongholds, then visible parties. On a long road or river march the gold point marks this turn’s stop and the white ring marks the goal. Remaining miles are straight-line estimates. Continue prepares another move for confirmation.
+
+### Turn clock and open seats
+
+In the lobby the host opens **Seat** to choose off, 1, 3, 5 or 10 minutes (new games default to 3, existing saves to off). The host can pause and resume there. The last 30 seconds light up on the active screen. A hard bot ends an expired turn, stopping safely if trouble is pending. After three consecutive misses a stand-in plays until you choose **Seat → Take back my seat**. That seat remains private.
+
+**Leave game** lets a bot play and opens the seat to new players. You can return from the same browser or recover with your private code until another person claims it. **Rejoin → Find free seats** shows only available roles. Original bots and host-released seats can be claimed too. The bot finishes an active turn. A browser holding another seat cannot claim one. The host can turn joining off in **Seat**. A server restart or long sleep can restart a clock.

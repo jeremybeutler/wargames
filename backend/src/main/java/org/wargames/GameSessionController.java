@@ -134,6 +134,7 @@ public class GameSessionController {
         room.code = code;
         room.status = "lobby";
         room.rulesVersion = 1;
+        room.clock.minutes = TurnClock.DEFAULT_MINUTES;
         String hostSecret = SeatSessions.newSecret();
         room.hostTokenHash = SeatSessions.hash(hostSecret);
         room.hostName = playerName;
@@ -162,6 +163,17 @@ public class GameSessionController {
         save(room);
         SeatSessions.issue(http, response, room.code, SeatSessions.HOST_SEAT, hostSecret);
         return view(room, SeatSessions.HOST_SEAT);
+    }
+
+    @PostMapping("/{code}/clock")
+    @Transactional
+    public TurnClock.View configure(@PathVariable String code, @RequestBody TurnClock.Settings settings,
+                                    HttpServletRequest http) {
+        Room room = loadRoom(code);
+        String seat = authenticate(room, http);
+        room.clock.configure(room.status, seat, settings, room.events);
+        save(room);
+        return room.clock.view(seat);
     }
 
     @PostMapping("/{code}/recovery")
@@ -196,8 +208,8 @@ public class GameSessionController {
     @Transactional(readOnly = true)
     public List<String> openSeats(@PathVariable String code) {
         Room room = loadRoom(code);
-        if (!"campaign".equals(room.status)) return List.of();
-        return room.parties.stream().filter(h -> h.alive && h.playerTokenHash == null && h.bot == null)
+        if (!room.clock.joining || !("campaign".equals(room.status) && room.winner == null)) return List.of();
+        return room.parties.stream().filter(h -> h.alive && (h.bot != null || room.clock.left.contains(h.id)))
             .map(h -> h.id).toList();
     }
 
@@ -206,15 +218,22 @@ public class GameSessionController {
     public java.util.Map<String,String> claim(@PathVariable String code, @RequestBody Recovery body,
             HttpServletRequest http, HttpServletResponse response) {
         Room room = loadRoom(code);
+        if (SeatSessions.matches(SeatSessions.cookieSecret(http, "host"), room.hostTokenHash)
+            || room.parties.stream().anyMatch(h -> SeatSessions.matches(SeatSessions.cookieSecret(http,h.id), h.playerTokenHash)))
+            throw conflict("This browser already holds a seat.");
         if (!openSeats(code).contains(body.seat())) throw conflict("That seat is unavailable.");
         Party player = room.parties.stream().filter(h -> h.id.equals(body.seat())).findFirst().orElseThrow();
         String secret = SeatSessions.newSecret();
         player.playerTokenHash = SeatSessions.hash(secret);
         player.playerName = cleanName(body.name());
+        player.bot = null;
+        room.clock.claim(player.id);
+        room.access.stops.remove(player.id);
+        String fresh = room.access.issue(player.id);
         room.events.add(player.playerName + " took over " + player.name + ".");
         save(room);
         SeatSessions.issue(http, response, room.code, player.id, secret);
-        return java.util.Map.of("seat", player.id);
+        return java.util.Map.of("seat", player.id, "recovery", fresh);
     }
 
     @PostMapping("/{code}/release")
@@ -226,19 +245,25 @@ public class GameSessionController {
             .findFirst().orElseThrow(() -> conflict("Choose a human player."));
         player.playerTokenHash = null;
         player.playerName = null;
+        if ("campaign".equals(room.status)) {
+            player.bot = TurnClock.HARD;
+            room.clock.claim(player.id);
+            room.events.add("The host released " + player.name + " to a bot.");
+        }
         room.access.hashes.remove(player.id);
         save(room);
     }
 
     @GetMapping("/{code}")
-    @Transactional(readOnly = true)
+    @Transactional
     public GameView getGame(@PathVariable String code, HttpServletRequest http) {
         Room room = loadRoom(code);
         String seat = authenticate(room, http);
         if (seat == null && !"lobby".equals(room.status)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "A seat on this device is required.");
         }
-        scheduleBots(room);
+        if (syncClock(room)) save(room);
+        else scheduleBots(room);
         return view(room, seat);
     }
 
@@ -966,7 +991,20 @@ public class GameSessionController {
         }
         if (!"campaign".equals(room.status) || room.winner != null) return;
         Party bot = currentTurnParty(room);
-        if (bot.bot == null || !bot.alive) return;
+        if (room.clock.paused || room.clock.effectiveBot(bot.id,bot.bot) == null || !bot.alive) return;
+        finishBot(room, bot);
+    }
+
+    private void finishBot(Room room, Party bot) {
+        int round = room.round;
+        if (bot.trouble != null) {
+            var terrain = regions();
+            settleTrouble(room,bot,false,(x,y) -> terrainAt(room,x,y,terrain));
+            if (!("campaign".equals(room.status) && room.winner == null) || room.round != round || currentTurnParty(room) != bot) {
+                save(room);
+                return;
+            }
+        }
         WarBot.Choice choice = WarBot.AI.equals(bot.bot) ? warAi.take(room.code, turnKey(room, bot)) : null;
         if (choice != null) WarBot.playChoice(room, bot, botActions(), RANDOM, choice);
         else WarBot.playTurn(room, bot, botActions(), RANDOM);
@@ -1018,6 +1056,15 @@ public class GameSessionController {
 
     /** Queues the next bot turn if a bot is to act. */
     private void scheduleBots(Room room) {
+        if (room.clock.paused || !("campaign".equals(room.status) && room.winner == null)) {
+            bots.deadline(room.code,0,null);
+            return;
+        }
+        var clock = room.clock;
+        int round = room.round;
+        String seat = currentTurnParty(room).id;
+        long due = clock.deadline;
+        bots.deadline(room.code,due,code -> timeout(code,round,seat,due));
         if (!"campaign".equals(room.status) || room.winner != null) return;
         List<Party> order = turnOrder(room);
         if (order.isEmpty() || room.turnIndex >= order.size()) return;
@@ -1025,7 +1072,7 @@ public class GameSessionController {
         // An AI bot starts thinking now, so its answer is usually ready when the pause ends.
         if (WarBot.AI.equals(next.bot)) warAi.think(room.code, turnKey(room, next), () ->
             WarBot.brief(room, next, botActions(), warAi.memory(room.code, next.id)));
-        if (next.bot != null) bots.schedule(room.code, this::playBotTurn, room.lastBattle == null ? null : room.lastBattle.id);
+        if (clock.effectiveBot(seat,currentTurnParty(room).bot) != null) bots.schedule(room.code, this::playBotTurn, room.lastBattle == null ? null : room.lastBattle.id);
     }
 
     /** One battle between two parties: one die per unit, the higher total wins, the loser loses one unit. */
@@ -1422,6 +1469,7 @@ public class GameSessionController {
             .findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN,
                 "This device does not hold a character seat in this game."));
         if (!party.alive) throw conflict("This character has been defeated.");
+        room.clock.requireControl(seat);
         Party active = currentTurnParty(room);
         if (!active.id.equals(party.id)) throw conflict("It is not your party's turn.");
         if (characterId == null || !party.id.equals(characterId)) {
@@ -1461,7 +1509,25 @@ public class GameSessionController {
         }
     }
 
+    private boolean syncClock(Room room) {
+        return "campaign".equals(room.status) && room.winner == null
+            && room.clock.sync(room.round, currentTurnParty(room).id, System.currentTimeMillis());
+    }
+
+    private void timeout(String code, int round, String seat, long due) {
+        transactions.executeWithoutResult(status -> {
+            Room room = loadRoom(code);
+            if (!("campaign".equals(room.status) && room.winner == null) || !room.clock.expired(round, seat, due, System.currentTimeMillis())
+                || room.round != round || !seat.equals(currentTurnParty(room).id)) return;
+            var player = currentTurnParty(room);
+            if (room.clock.effectiveBot(seat,player.bot) != null) return;
+            room.clock.miss(room.events);
+            finishBot(room, player);
+        });
+    }
+
     private void save(Room room) {
+        syncClock(room);
         Chronicle.update(room);
         try {
             games.save(new GameSession(room.code, objectMapper.writeValueAsString(room)));
@@ -1548,7 +1614,7 @@ public class GameSessionController {
             room.chronicle.stream().map(entry -> new ChronicleView(entry.round, entry.text,
                 "ai".equals(entry.source), entry.last)).toList(),
             HEROES, room.rulesVersion,
-            ownParty == null ? null : room.access.stops.get(ownParty.id));
+            ownParty == null ? null : room.access.stops.get(ownParty.id), room.clock.view(seat));
     }
 
     private static final List<HeroView> HEROES = Heroes.BY_LEADER.keySet().stream()
@@ -1785,12 +1851,13 @@ public class GameSessionController {
                             String ownCharacterId, String hostName, String createdAt,
                             double mountDoomX, double mountDoomY, double mountDoomReach,
                             BattleLog lastBattle, String chatMode, int corruption, int burdenMax,
-                            EyeAlert eyeAlert, List<ChronicleView> chronicle, List<HeroView> heroes, int rulesVersion, GameAccess.Stop stop) {}
+                            EyeAlert eyeAlert, List<ChronicleView> chronicle, List<HeroView> heroes, int rulesVersion, GameAccess.Stop stop, TurnClock.View clock) {}
 
     // ignoreUnknown keeps rooms saved with the retired ringInterceptionDefenderId field loadable.
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Room {
         public int rulesVersion;
+        public TurnClock clock = new TurnClock();
         public GameAccess access = new GameAccess();
         public String code;
         public String status;

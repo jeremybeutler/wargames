@@ -10,3 +10,7 @@ Local master passed 143 Maven tests and the Vite build. Played into four fresh c
 ## Phase 2
 
 150 tests and build passed. Chrome desktop and phone confirmed the new goal and bot-accepted truce in Houses, plus recovery in both games (p2 screenshots). Version 2 uses plan defaults, including ties continuing, 3 living houses, truce including current round and oath penalty through two following rounds. Old versions retain full conquest. Human bargaining and balance untested.
+
+## Phase 3
+
+156 tests and Vite passed. Both games and sizes in Chrome exercised pause/resume, recovery, leave, return and concurrent claims (200/409, prior cookie and recovery both 403). Observed one-minute timeouts advancing both games. JVM tests cover prior deadlines and pending trouble. Defaults 3 minutes, old games off, hard stand-in after 3 misses, stop for trouble, restart after 30 seconds late or JVM restart. Joining on. Real host sleep not verified.

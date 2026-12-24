@@ -58,6 +58,37 @@ class ThronesGameTest {
         return room;
     }
 
+    @Test void timeoutCompletesInterruptedMarchOnce() throws Exception {
+        Room r = modern();
+        House a = house(r,"stark");
+        a.moved = true;
+        a.trouble = new Travel.Trouble();
+        a.trouble.name = "Kingsroad";
+        r.clock.minutes = 1;
+        r.clock.sync(r.round,a.id,System.currentTimeMillis()-61000);
+        long due = r.clock.deadline;
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var repo = org.mockito.Mockito.mock(org.wargames.repository.GameSessionRepository.class);
+        var saved = new org.wargames.model.GameSession(r.code, mapper.writeValueAsString(r), "iron-throne");
+        org.mockito.Mockito.when(repo.findById(r.code)).thenReturn(java.util.Optional.of(saved));
+        org.mockito.Mockito.when(repo.save(org.mockito.ArgumentMatchers.any(org.wargames.model.GameSession.class)))
+            .thenAnswer(invocation -> {
+                org.wargames.model.GameSession next = invocation.getArgument(0);
+                saved.setState(next.getState());
+                return saved;
+            });
+        var controller = new ThronesGameController(repo,mapper,map,new BotScheduler(),
+            org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class),null);
+        controller.timeout(r.code,r.round,a.id,due);
+        Room after = mapper.readValue(saved.getState(),Room.class);
+        assertNull(house(after,a.id).trouble);
+        assertNotEquals(a.id,after.clock.active);
+        assertEquals(1,after.clock.misses.get(a.id));
+        String snapshot = saved.getState();
+        controller.timeout(r.code,r.round,a.id,due);
+        assertEquals(snapshot,saved.getState());
+    }
+
     @Test void seatsAndTies() {
         Room r = modern();
         give(r,3,"stark");

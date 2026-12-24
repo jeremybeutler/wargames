@@ -13,6 +13,7 @@ final class ThronesState {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Room {
         public int rulesVersion;
+        public TurnClock clock = new TurnClock();
         public GameAccess access = new GameAccess();
         public String code;
         /** lobby, campaign or over. */
