@@ -172,7 +172,7 @@ final class WarBot {
 
     /** The enemy party or stronghold the bot stands on, or null. */
     private String targetHere() {
-        return enemies().stream().filter(party -> GameSessionController.sameLocation(bot.x, bot.y, party.x, party.y))
+        return visibleEnemies().stream().filter(party -> GameSessionController.sameLocation(bot.x, bot.y, party.x, party.y))
             .map(party -> party.id).findFirst()
             .orElseGet(() -> room.objectives.stream().filter(city -> !city.owner.equals(bot.team)
                 && GameSessionController.sameLocation(bot.x, bot.y, city.x, city.y)).map(city -> city.id).findFirst().orElse(null));
@@ -426,7 +426,7 @@ final class WarBot {
             // Each interceptor on the mountain fights the Ring-bearer once; wait if that looks fatal.
             double survive = 1;
             int units = bot.units;
-            for (Party enemy : enemies()) {
+            for (Party enemy : visibleEnemies()) {
                 if (!GameSessionController.atMountDoom(room, enemy)) continue;
                 // The interceptor attacks; the Ring-bearer defends at -1 on the mountain.
                 double lose = winOdds(Battle.dice(enemy), enemy.attackBoost, Math.max(1, units), -1);
@@ -500,7 +500,7 @@ final class WarBot {
 
     private boolean attackHereIfWorthIt() {
         if (bot.attacked || !stillMyTurn()) return false;
-        Party defender = enemies().stream()
+        Party defender = visibleEnemies().stream()
             .filter(party -> GameSessionController.sameLocation(bot.x, bot.y, party.x, party.y))
             .findFirst().orElse(null);
         if (defender != null) {

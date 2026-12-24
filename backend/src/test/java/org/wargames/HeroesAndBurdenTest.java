@@ -121,6 +121,25 @@ class HeroesAndBurdenTest {
         assertThrows(ResponseStatusException.class, () -> GameSessionController.applyRest(room, party(room, "frodo")));
     }
 
+    @Test
+    void aHiddenPartyDoesNotStopASiegeButAVisibleOneDoes() {
+        Room room = room();
+        Party frodo = party(room, "frodo");
+        Party sauron = party(room, "sauron");
+        room.objectives.add(stronghold("shire", "Free Peoples", frodo.x, frodo.y));
+        moveTo(sauron, frodo.x, frodo.y);
+
+        frodo.hidden = false;
+        assertThrows(ResponseStatusException.class, () -> GameSessionController.applyAttack(room, sauron, "shire"));
+        assertFalse(sauron.attacked);
+
+        frodo.hidden = true;
+        GameSessionController.applyAttack(room, sauron, "shire");
+        assertTrue(sauron.attacked);
+        assertEquals(1, frodo.units);
+        assertTrue(frodo.hidden);
+    }
+
     // ------------------------------------------------------------------ heroes
 
     @Test

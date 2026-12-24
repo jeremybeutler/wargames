@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory</title>
+<!-- Serve from factory/:  python3 -m http.server 8200 --bind 127.0.0.1   (Windows: py -m http.server ...) -->
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f6f7f8, #131518); --card: light-dark(#fff, #1d2024); --lane: light-dark(#eceef0, #181b1e);
+    --ink: light-dark(#1c2024, #e8eaed); --muted: light-dark(#5c646d, #9aa3ad); --line: light-dark(#dcdfe3, #2d3238);
+    --pass: light-dark(#17703f, #6fd39b); --pass-bg: light-dark(#dcf3e5, #173626);
+    --changes: light-dark(#9a4a00, #f5b26b); --changes-bg: light-dark(#fdeacf, #40290f);
+    --human: light-dark(#b3261e, #ff8a80); --focus: light-dark(#2459c9, #8ab4ff);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 12px; padding: 20px 24px 12px; }
+  h1 { font-size: 20px; margin: 0; }
+  #status { color: var(--muted); font-size: 13px; }
+  #board { display: grid; grid-template-columns: repeat(6, minmax(190px, 1fr)); gap: 12px; padding: 0 24px 24px; overflow-x: auto; }
+  .lane { background: var(--lane); border-radius: 10px; padding: 10px; min-height: 65vh; }
+  .lane h2 { display: flex; justify-content: space-between; font-size: 13px; font-weight: 600; margin: 2px 4px 10px; color: var(--muted); }
+  .lane.alert h2 { color: var(--human); }
+  .card { display: block; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer;
+    background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+  .card:hover { border-color: var(--muted); }
+  .card.needs-human { border: 2px solid var(--human); }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .title { display: block; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+  .sub { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .why { display: block; margin-top: 6px; font-size: 13px; color: var(--human); overflow-wrap: anywhere; }
+  .round { display: block; margin-top: 8px; }
+  .chips { display: flex; gap: 3px; margin-top: 2px; }
+  .chip { font-size: 11px; line-height: 1.7; padding: 0 4px; white-space: nowrap; border-radius: 6px; border: 1px dashed var(--line); color: var(--muted); }
+  .chip.PASS { background: var(--pass-bg); color: var(--pass); border: 1px solid transparent; }
+  .chip.CHANGES { background: var(--changes-bg); color: var(--changes); border: 1px solid transparent; }
+  dialog { margin: 0 0 0 auto; width: min(680px, 100vw); height: 100dvh; max-width: none; max-height: none;
+    border: 0; border-left: 1px solid var(--line); padding: 0; background: var(--card); color: var(--ink); }
+  dialog::backdrop { background: rgb(0 0 0 / .35); }
+  .bar { position: sticky; top: 0; background: var(--card); border-bottom: 1px solid var(--line); padding: 16px 20px 10px; }
+  .bar .row { display: flex; justify-content: space-between; gap: 12px; align-items: start; }
+  .bar h2 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+  .bar button { font: inherit; font-size: 13px; color: inherit; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; cursor: pointer; }
+  .bar button[aria-pressed=true] { background: var(--ink); color: var(--card); }
+  #files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  #doc { padding: 8px 20px 40px; overflow-wrap: anywhere; }
+  #doc h1 { font-size: 20px; } #doc h2 { font-size: 17px; } #doc h3, #doc h4 { font-size: 15px; }
+  #doc code { font: 13px ui-monospace, Consolas, monospace; background: var(--lane); padding: 1px 4px; border-radius: 4px; }
+  #doc pre { background: var(--lane); padding: 12px; border-radius: 8px; overflow-x: auto; }
+  #doc pre code { padding: 0; }
+  #doc .verdict { font-weight: 700; }
+  #doc .verdict.good { color: var(--pass); } #doc .verdict.bad { color: var(--changes); }
+</style>
+</head>
+<body>
+<header><h1>Factory</h1><span id="status" role="status">Loading…</span></header>
+<main id="board"></main>
+<dialog id="viewer" aria-labelledby="job-title">
+  <div class="bar">
+    <div class="row"><div><h2 id="job-title"></h2><span class="sub" id="job-sub"></span></div><button id="close">Close</button></div>
+    <div id="files"></div>
+  </div>
+  <div id="doc"></div>
+</dialog>
+<script>
+const STAGES = [['spec', 'Spec'], ['build', 'Build'], ['review', 'Review'], ['approve', 'Approve'], ['needs-human', 'Needs human'], ['merged', 'Merged']]
+const REVIEWERS = ['security', 'ux', 'ui', 'code']
+const $ = id => document.getElementById(id)
+const get = url => fetch(url, { cache: 'no-store' }).then(r => r.ok ? r.text() : Promise.reject(new Error(r.status)))
+
+function el(tag, className, ...children) {
+  const node = document.createElement(tag)
+  if (className) node.className = className
+  node.append(...children)
+  return node
+}
+
+/* ---- Board ---- */
+let jobs = []
+let last = ''
+let openId = null
+let openFile = null
+const past = new Map() // verdicts of finished rounds, read from their review files
+
+async function poll() {
+  try {
+    const text = await get('board.json')
+    if (text !== last) {
+      jobs = JSON.parse(text).jobs
+      await Promise.all(jobs.map(loadPastRounds))
+      last = text
+      render()
+      if (openId) showJob(openId)
+    }
+    const waiting = jobs.filter(job => job.stage === 'needs-human').length
+    $('status').textContent = !jobs.length ? 'No jobs yet. Run /factory <feature> to start one.'
+      : `${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'}` + (waiting ? `, ${waiting} waiting for you` : '')
+  } catch (error) {
+    // Half-written JSON is normal while the orchestrator saves; the next poll reads it whole.
+    if (!(error instanceof SyntaxError)) $('status').textContent = 'Cannot read board.json. Is the server running from factory/?'
+  }
+  setTimeout(poll, 2000)
+}
+
+async function loadPastRounds(job) {
+  for (let round = 1; round < job.round; round++) {
+    await Promise.all(REVIEWERS.map(async name => {
+      const path = `jobs/${job.id}/round-${round}/review-${name}.md`
+      if (past.has(path)) return
+      const verdict = /^VERDICT:\s*(PASS|CHANGES)/.exec(await get(path).catch(() => ''))
+      if (verdict) past.set(path, verdict[1])
+    }))
+  }
+}
+
+function roundRow(job, round) {
+  const chips = REVIEWERS.map(name => {
+    const verdict = round === job.round ? job.reviews?.[name] : past.get(`jobs/${job.id}/round-${round}/review-${name}.md`)
+    const mark = { PASS: ' ✓', CHANGES: ' ✎' }[verdict] ?? ' …'
+    const chip = el('span', `chip ${verdict ?? ''}`, (name === 'security' ? 'sec' : name) + mark)
+    chip.title = `${name}: ${verdict ?? 'pending'}`
+    return chip
+  })
+  return el('span', 'round', el('span', 'sub', `Round ${round}`), el('span', 'chips', ...chips))
+}
+
+function card(job) {
+  const node = el('button', `card ${job.stage}`, el('span', 'title', job.title || job.id), el('span', 'sub', job.id))
+  if (job.stage === 'needs-human') node.append(el('span', 'why', job.note || 'Waiting for your decision'))
+  for (let round = 1; round <= job.round; round++) node.append(roundRow(job, round))
+  node.dataset.id = job.id
+  node.onclick = () => { openFile = null; showJob(job.id) }
+  return node
+}
+
+function render() {
+  const cards = () => [...document.querySelectorAll('.card')]
+  const before = new Map(cards().map(node => [node.dataset.id, node.getBoundingClientRect()]))
+  const focused = document.activeElement?.dataset?.id
+  $('board').replaceChildren(...STAGES.map(([stage, label]) => {
+    const here = jobs.filter(job => job.stage === stage)
+    return el('section', 'lane' + (stage === 'needs-human' && here.length ? ' alert' : ''),
+      el('h2', '', label, el('span', '', String(here.length || ''))), ...here.map(card))
+  }))
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
+  for (const node of cards()) {
+    if (node.dataset.id === focused) node.focus()
+    const from = before.get(node.dataset.id)
+    const to = node.getBoundingClientRect()
+    if (!from || calm || (from.x === to.x && from.y === to.y)) continue
+    node.animate([{ transform: `translate(${from.x - to.x}px, ${from.y - to.y}px)` }, { transform: 'none' }], { duration: 450, easing: 'ease-in-out' })
+  }
+}
+
+/* ---- Job files: found through the server's folder listing ---- */
+async function list(folder) {
+  const page = new DOMParser().parseFromString(await get(folder).catch(() => ''), 'text/html')
+  return [...page.querySelectorAll('a')].map(a => a.getAttribute('href'))
+}
+
+async function jobFiles(id) {
+  const names = await list(`jobs/${id}/`)
+  const has = name => names.includes(name) ? [name] : []
+  const rounds = names.filter(name => /^round-\d+\/$/.test(name)).sort((a, b) => parseInt(a.slice(6)) - parseInt(b.slice(6)))
+  const reviews = await Promise.all(rounds.map(async round => (await list(`jobs/${id}/${round}`)).filter(name => name.endsWith('.md')).map(name => round + name)))
+  return [...has('spec.md'), ...has('build.md'), ...reviews.flat(), ...has('rework.md'), ...has('decision.md')]
+}
+
+async function showJob(id) {
+  const job = jobs.find(item => item.id === id)
+  if (!job) return
+  openId = id
+  $('job-title').textContent = job.title || job.id
+  $('job-sub').textContent = `${job.branch} · ${STAGES.find(([stage]) => stage === job.stage)?.[1] ?? job.stage}`
+  if (!$('viewer').open) { $('files').replaceChildren(); $('doc').replaceChildren(); $('viewer').showModal() }
+  const files = await jobFiles(id)
+  if (openId !== id) return
+  if (!files.includes(openFile)) openFile = files.includes('decision.md') ? 'decision.md' : files[0]
+  $('files').replaceChildren(...files.map(file => {
+    const button = el('button', '', file.replace('.md', '').replace('/review-', ' ').replace('/', ' ').replace('round-', 'round '))
+    button.setAttribute('aria-pressed', file === openFile)
+    button.onclick = () => { openFile = file; showJob(id) }
+    return button
+  }))
+  const file = openFile
+  const text = file ? await get(`jobs/${id}/${file}`).catch(() => 'This file could not be read.') : 'No files yet.'
+  if (openId === id && openFile === file) $('doc').innerHTML = markdown(text)
+}
+$('close').onclick = () => $('viewer').close()
+$('viewer').onclick = event => { if (event.target === $('viewer')) $('viewer').close() }
+$('viewer').onclose = () => { openId = null }
+
+/* ---- Just enough markdown. Everything is escaped first, so files cannot inject HTML. ---- */
+function markdown(source) {
+  const escape = text => text.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+  const inline = text => escape(text).split(/(`[^`]+`)/).map(part => part.length > 2 && part.startsWith('`')
+    ? `<code>${part.slice(1, -1)}</code>`
+    : part.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')).join('')
+  const out = []
+  let block = null // { tag, lines } for the paragraph or list being read
+  const flush = () => {
+    if (!block) return
+    const { tag, start, lines } = block
+    out.push(tag === 'p' ? `<p>${inline(lines.join(' '))}</p>`
+      : `<${tag}${start ? ` start="${start}"` : ''}>${lines.map(line => `<li>${inline(line)}</li>`).join('')}</${tag}>`)
+    block = null
+  }
+  const lines = source.replace(/\r/g, '').split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    let match
+    if (/^\s*```/.test(line)) {
+      flush()
+      const code = []
+      while (++i < lines.length && !/^\s*```/.test(lines[i])) code.push(lines[i])
+      out.push(`<pre><code>${escape(code.join('\n'))}</code></pre>`)
+    } else if (i === 0 && (match = /^(?:VERDICT:\s*)?(PASS|CHANGES|APPROVE|ESCALATE)\s*$/.exec(line))) {
+      out.push(`<p class="verdict ${/PASS|APPROVE/.test(match[1]) ? 'good' : 'bad'}">${line}</p>`)
+    } else if ((match = /^(#{1,4})\s+(.*)/.exec(line))) {
+      flush()
+      out.push(`<h${match[1].length}>${inline(match[2])}</h${match[1].length}>`)
+    } else if ((match = /^\s*(?:[-*]|(\d+)\.)\s+(.*)/.exec(line))) {
+      const tag = match[1] ? 'ol' : 'ul'
+      if (block?.tag !== tag) { flush(); block = { tag, start: match[1], lines: [] } }
+      block.lines.push(match[2])
+    } else if (!line.trim()) {
+      if (block?.tag === 'p') flush()
+    } else if (block && (block.tag === 'p' || /^\s/.test(line))) {
+      if (block.tag === 'p') block.lines.push(line)
+      else block.lines[block.lines.length - 1] += ' ' + line.trim()
+    } else {
+      flush()
+      block = { tag: 'p', lines: [line] }
+    }
+  }
+  flush()
+  return out.join('')
+}
+
+poll()
+</script>
+</body>
+</html>

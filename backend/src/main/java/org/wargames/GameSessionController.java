@@ -827,10 +827,14 @@ public class GameSessionController {
 
     static void applyAttack(Room room, Party attacker, String targetId, Battle.Tactic tactic) {
         if (attacker.attacked) throw conflict("This party has already attacked this turn.");
-        Party defender = room.parties.stream()
+        List<Party> here = room.parties.stream()
             .filter(party -> party.alive && !party.team.equals(attacker.team)
                 && sameLocation(attacker.x, attacker.y, party.x, party.y))
-            .findFirst().orElse(null);
+            .toList();
+        // Only a party the attacker can see stands in the way of the stronghold; a hidden one
+        // can't be seen to defend it (and refusing would give its position away).
+        Party defender = here.stream().filter(party -> party.id.equals(targetId)).findFirst()
+            .orElseGet(() -> here.stream().filter(party -> !party.hidden).findFirst().orElse(null));
         if (defender != null) {
             if (!defender.id.equals(targetId)) {
                 throw conflict("Defeat the defending party before attacking a stronghold.");
