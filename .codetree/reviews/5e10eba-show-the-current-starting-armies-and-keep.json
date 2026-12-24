@@ -1,0 +1,26 @@
+{
+  "notes": {
+    "nmxywrgogv63bb": {
+      "by": "jeremy-beutler",
+      "name": "Jeremy Beutler",
+      "item": "wotr-bots-attack-thresholds",
+      "text": "This should be fixed",
+      "done": true,
+      "fix": false,
+      "at": 1797956306224
+    }
+  },
+  "people": {
+    "jeremy-beutler": {
+      "name": "Jeremy Beutler",
+      "v": {
+        "wotr-game-starting-armies@c8ab450d40": "ok",
+        "wotr-bots-attack-thresholds@4c76603b40": "ok",
+        "wotr-screen-roster-unit-counts@f75f4c6344": "ok",
+        "wotr-bots-doom-wait@39d447f506": "ok"
+      },
+      "d": "ok",
+      "at": "9d610eb0132db4a13ac172de831de35ba7ffd036"
+    }
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "title": "Show the current starting armies and keep hard bots from counting hidden enemies",
+  "planned": false,
+  "created": "2026-12-22T16:34:32.982Z",
+  "base": "071a93bca6bc872c4bcaff203d94d490c390a630",
+  "head": "9d610eb0132db4a13ac172de831de35ba7ffd036",
+  "items": [
+    {
+      "id": "wotr-screen-roster-unit-counts",
+      "name": "Host setup shows the real starting armies",
+      "kind": "screen",
+      "before": "The host setup list showed the old starting armies (Hobbits 1, Rohan 2, Fellowship 3, Easterlings 1, Uruk-hai 2, Orcs 3; Elves 2, Ringwraiths 2) and said 6 or 8 army units per team, while the game dealt one more unit to each leader.",
+      "after": "The list shows what the game deals (Hobbits 2, Rohan 3, Fellowship 4, Easterlings 2, Uruk-hai 3, Orcs 4; Elves 3, Ringwraiths 3), and the summary adds them up: 9 units per team with 6 players, 12 with 8.",
+      "expect": [
+        "frontend/src/Gameplay.vue#state",
+        "frontend/src/Gameplay.vue#hostTeamUnits",
+        "frontend/src/Gameplay.vue#screen 12"
+      ]
+    },
+    {
+      "id": "wotr-game-starting-armies",
+      "name": "The guide lists the real starting armies",
+      "kind": "rule",
+      "before": "The guide had two starting-army lists that disagreed; the later one was out of date.",
+      "after": "Both lists in the guide now match what the game deals.",
+      "expect": [
+        "docs/GUIDE.md#section 3"
+      ]
+    },
+    {
+      "id": "wotr-bots-doom-wait",
+      "name": "Frodo bot only fears guards it can see",
+      "kind": "behind",
+      "before": "A hard bot carrying the Ring on Mount Doom weighed every enemy there, including hidden ones a person could not see, before deciding to destroy the Ring.",
+      "after": "It weighs only the enemies its team can see, so a hidden guard no longer makes it wait. The 50% survival bar and the round-30 cut-off are unchanged.",
+      "expect": [
+        "backend/src/main/java/org/wargames/WarBot.java#destroyRingIfReady"
+      ]
+    },
+    {
+      "id": "wotr-bots-attack-thresholds",
+      "name": "Bots only attack enemies they can see on their spot",
+      "kind": "behind",
+      "before": "When a bot shared a spot with an enemy that was hidden, it still picked that enemy as its target and could attack it.",
+      "after": "Bots pick targets on their spot only from enemies their team can see; the odds they need to attack are unchanged. A bot standing on an enemy stronghold with a hidden enemy party now attacks the stronghold, and the server allows it (see the next item).",
+      "expect": [
+        "backend/src/main/java/org/wargames/WarBot.java#targetHere",
+        "backend/src/main/java/org/wargames/WarBot.java#attackHereIfWorthIt"
+      ]
+    },
+    {
+      "id": "battle-party-before-stronghold",
+      "name": "Only a visible enemy guards a stronghold",
+      "kind": "rule",
+      "before": "An attack on a stronghold was refused while any enemy party stood on it, hidden ones included. The refusal told a player that a hidden party was there, and a bot whose attack was refused lost the rest of its turn. Only the first enemy party on the spot could be attacked.",
+      "after": "Only an enemy party the attacker can see has to be beaten before the stronghold. A hidden party there stays hidden and unharmed while the stronghold is besieged, and can still be attacked directly by name. With several enemy parties on the spot, the attacker may pick any of them. One attack per turn, and no attacking your own stronghold, are unchanged.",
+      "expect": [
+        "backend/src/main/java/org/wargames/GameSessionController.java#applyAttack~2",
+        "backend/src/test/java/org/wargames/HeroesAndBurdenTest.java#aHiddenPartyDoesNotStopASiegeButAVisibleOneDoes"
+      ]
+    }
+  ]
+}

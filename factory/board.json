@@ -1,1 +1,5 @@
-{ "jobs": [] }
+{ "jobs": [
+  { "id": "001-drag-character-routes", "title": "Drag or draw character routes", "branch": "factory/001-drag-character-routes",
+    "stage": "merged", "round": 2, "maxRound": 2, "builder": "a847c72b9b140fda1", "note": "",
+    "reviews": { "security": "PASS", "ux": "PASS", "ui": "PASS", "code": "PASS" } }
+] }

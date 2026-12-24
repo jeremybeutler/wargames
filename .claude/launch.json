@@ -70,6 +70,71 @@
       },
       "port": 5177,
       "autoPort": false
+    },
+    {
+      "name": "local-api",
+      "runtimeExecutable": "mvn",
+      "runtimeArgs": [
+        "-o",
+        "-q",
+        "-f",
+        "backend/pom.xml",
+        "spring-boot:run",
+        "-Dspring-boot.run.profiles=local"
+      ],
+      "port": 8080,
+      "autoPort": false
+    },
+    {
+      "name": "local-web",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "--prefix",
+        "frontend",
+        "vite",
+        "frontend",
+        "--port",
+        "5173",
+        "--strictPort"
+      ],
+      "port": 5173,
+      "autoPort": false
+    },
+    {
+      "name": "factory-dashboard",
+      "runtimeExecutable": "py",
+      "runtimeArgs": ["-m", "http.server", "8200", "--bind", "127.0.0.1", "--directory", "factory"],
+      "port": 8200,
+      "autoPort": false
+    },
+    {
+      "name": "master-api",
+      "runtimeExecutable": "mvn",
+      "runtimeArgs": [
+        "-o",
+        "-q",
+        "-f",
+        ".claude/worktrees/play-master/backend/pom.xml",
+        "spring-boot:run",
+        "-Dspring-boot.run.profiles=local"
+      ],
+      "port": 8080,
+      "autoPort": false
+    },
+    {
+      "name": "master-web",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "--prefix",
+        ".claude/worktrees/play-master/frontend",
+        "vite",
+        ".claude/worktrees/play-master/frontend",
+        "--port",
+        "5173",
+        "--strictPort"
+      ],
+      "port": 5173,
+      "autoPort": false
     }
   ]
 }

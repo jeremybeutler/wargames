@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Horus Heresy · Assault Terra</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--gold:#e8be75;--line:#886334;--paper:#fff0ce;--red:#ff8870}
+body{margin:0;background:#07070c;color:var(--paper);font:16px/1.4 'Segoe UI',sans-serif}
+button,h1,h2,h3,.serif{font:inherit;font-family:Georgia,serif;text-transform:uppercase;letter-spacing:.055em}
+button{color:inherit;cursor:pointer;background:linear-gradient(#29252a,#0d0c10);border:1px solid var(--line);padding:11px;box-shadow:inset 0 0 0 3px #08070c,0 2px 8px #0008}
+button:hover:enabled,button.selected{border-color:#ffdd90;filter:brightness(1.24)}
+button:disabled{opacity:.44;cursor:default}
+header,footer,.panel,dialog{background:linear-gradient(115deg,#211c1cfa,#0b0b12fa 42%,#171418fa);border:1px solid var(--line);box-shadow:inset 0 0 0 4px #09090b,inset 0 0 0 5px #90673566,0 8px 30px #0009}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding:13px 2vw;color:var(--gold);z-index:2}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(17px,1.8vw,32px)}
+h2{font-size:clamp(23px,2vw,34px);line-height:1.1}
+h3{font-size:18px;color:var(--gold)}
+small,.muted{font:14px/1.4 'Segoe UI',sans-serif;color:#cec1ad;text-transform:none;letter-spacing:0}
+header button{font-size:13px}
+#meter{display:flex;gap:3px;margin-top:4px}
+#meter i{height:8px;flex:1;background:#26232a;border:1px solid #594135;transform:skew(-15deg)}
+#meter .lit{background:#c73223;border-color:#eb5845}
+#meter i:nth-child(6n){border-right:3px solid gold}
+main{display:grid;grid-template-columns:1fr clamp(340px,28vw,440px);min-height:calc(100dvh - 78px);background:#08080d}
+.left{display:flex;flex-direction:column;min-width:0}
+#map{position:relative;flex:1;min-height:470px;background:radial-gradient(ellipse,#0000 36%,#020208aa),url(heresy-galaxy.jpg) center/100% 100%;isolation:isolate}
+#map>svg{position:absolute;width:100%;height:100%;pointer-events:none}
+.world{position:absolute;transform:translate(-50%,-50%);display:grid;justify-items:center;gap:6px;background:none;border:0;box-shadow:none;padding:0;font-size:clamp(12px,1.15vw,18px);white-space:nowrap}
+.world:disabled{opacity:1}.world span{background:#08080eed;border:1px solid var(--line);padding:3px 10px}
+.orb{width:clamp(43px,4.6vw,84px);aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 29% 24%,#fff9,transparent 24%,#0004 48%,#02030afc 76%),linear-gradient(135deg,var(--tone),#0004),url(heresy-galaxy.jpg) center/270% auto;background-blend-mode:normal,color,normal;box-shadow:inset 2px 2px 5px white,0 0 12px var(--tone);outline:1px solid var(--gold);outline-offset:4px;display:grid;place-items:center;font-size:27px;color:var(--gold);text-shadow:1px 2px 4px #000;transform:rotate(-12deg)}
+#Terra .orb{width:clamp(74px,7.4vw,125px);font-size:40px;box-shadow:inset 3px 3px 9px #fff,0 0 0 9px #e3a94f55,0 0 0 10px #ffdd88,0 0 40px #fc9}
+.world.target .orb{outline:3px solid #ffd88d;outline-offset:9px}
+.world em{position:absolute;top:100%;font:600 13px 'Segoe UI';text-transform:none;letter-spacing:0;background:#190708df;color:#ffad86;padding:3px 6px}
+.route{stroke:#ff533c;stroke-width:4;stroke-dasharray:10 6;animation:flow 2s linear infinite;filter:drop-shadow(0 1px 3px black)}
+@keyframes flow{to{stroke-dashoffset:-64}}
+@media(prefers-reduced-motion:reduce){.route{animation:none}}
+#notice{position:absolute;bottom:10px;left:5%;width:90%;text-align:center;text-shadow:0 1px 3px black;color:#ffe4ad;background:linear-gradient(90deg,transparent,#08070be6 20% 80%,transparent);padding:7px;font-size:14px}
+footer{padding:12px;gap:8px}
+footer button{flex:1;font-size:clamp(13px,1.1vw,18px)}
+footer .selected{background:linear-gradient(#58201c,#1e0b0b)}
+aside{display:flex;align-items:center;padding:12px;background:linear-gradient(90deg,#08070d,#181218)}
+.panel{width:100%;padding:clamp(18px,1.6vw,30px);display:grid;gap:15px;position:relative}
+.panel:before,dialog:before{content:'◆';position:absolute;top:0;left:50%;transform:translate(-50%,-55%);color:var(--gold)}
+.tag{color:var(--red);text-transform:uppercase;font-size:12px;letter-spacing:.19em;font-weight:700}
+.center{text-align:center}
+.split{border-block:1px solid #735739;padding:12px 0}
+label{display:flex;gap:10px;cursor:pointer;align-items:center}
+input{accent-color:#ac3024;width:21px;height:21px;flex-shrink:0}
+label small,footer small{display:block;margin-top:3px}
+.warn{color:#ffba79;font-size:14px}
+.primary{background:linear-gradient(#9b3024,#4b0908);border:1px solid #edc882;box-shadow:inset 0 0 0 3px #350504,inset 0 0 0 4px #b18044,0 3px 12px black;padding:15px;font-weight:bold}
+.die{display:inline-block;background:#e9d9b9;color:#211a18;padding:4px 8px;border-radius:4px;margin:2px;font-weight:bold}
+dialog{max-width:min(500px,94vw);color:inherit;padding:26px;max-height:88dvh}
+dialog p{margin:14px 0}
+dialog::backdrop{background:#030309ca}
+dialog button{width:100%;margin-top:8px}
+@media(max-width:850px){
+header{flex-wrap:wrap;padding:10px 14px;gap:6px}
+h1{width:calc(100% - 115px);font-size:clamp(13px,4.1vw,17px)}header button{order:1;padding:7px;font-size:11px}header>div{order:2;font-size:14px}header small{display:none}
+main{display:block}#map{min-height:340px;height:45dvh;max-height:490px}
+.world{font-size:11px}.world span{padding:2px 5px}.orb{width:31px;font-size:18px}#Terra .orb{width:50px;font-size:25px}
+.world em{font-size:11px}#notice{font-size:12px;bottom:0;width:100%;left:0}
+footer{padding:9px}footer button{padding:8px 4px}footer small{font-size:12px}
+aside{padding:6px}.panel{gap:10px;padding:16px}.split{padding:8px 0}
+}
+</style>
+<header><h1>✦ The Horus Heresy</h1><div class="serif" id="round"></div><div class="serif" id="chaos"></div><button onclick="guide()">Field guide</button></header>
+<main><section class="left"><div id="map" aria-label="Select a destination"></div><footer id="fleet"></footer></section>
+<aside><section class="panel" id="orders" aria-live="polite"></section></aside></main>
+<dialog id="book"></dialog>
+<script>
+const $=id=>document.getElementById(id)
+const points={Cthonia:[22,69,'#ff561d'],Terra:[50,50,'#4f91d0'],Tallarn:[79,67,'#d99155'],Inwit:[42,17,'#abd9ff']}
+let army,round,corruption,garrison,fists,active,target,gift,command,spent,result,over,historyLog
+function reset(){
+ army=['Sons of Horus','Iron Warriors'].map((name,i)=>({name,at:i?'Tallarn':'Cthonia',units:i?4:6,cap:i?6:7,done:false,dead:false}))
+ round=9;corruption=4;garrison=5;fists=3;spent=false;result=over=null;historyLog=[]
+ select(0)
+}
+function select(i){active=i;gift=command=false;target='Terra';render()}
+function aim(place){if(result||over)return;target=place;gift=command=false;render()}
+function defenders(){return fists>=0 && target===(round<11?'Inwit':'Terra')}
+function stats(){
+ const a=army[active], enemy=defenders(), price=gift&&[6,12].includes(corruption+2)
+ const dice=Math.max(1,a.units-(price?1:0))+(gift?2:0)
+ const mod=command||active===1&&!enemy?2:0
+ const defense=Math.max(1,enemy?fists:garrison)
+ return {a,enemy,price,dice,mod,defense}
+}
+function render(){
+ const {a,enemy,price,dice,mod,defense}=stats()
+ $('round').innerHTML='Round '+round+' / 14<br><small>Relief arrives after round 14</small>'
+ $('chaos').innerHTML='Corruption '+corruption+(gift?' → '+(corruption+2):'')+'<div id="meter">'+Array.from({length:12},(_,i)=>'<i class="'+(i<corruption?'lit':'')+'"></i>').join('')+'</div>'
+ const line=(from,to,cls='')=>'<line x1="'+points[from][0]+'%" y1="'+points[from][1]+'%" x2="'+points[to][0]+'%" y2="'+points[to][1]+'%" class="'+cls+'"/>'
+ const notice=fists<0?'Imperial Fists destroyed':round<11?'Imperial Fists move from Inwit to Terra in round 11.':'Imperial Fists shield Terra. Defeat them first.'
+ $('map').innerHTML='<svg stroke="#d4ad69" stroke-width="1.5">'+['Inwit','Cthonia','Tallarn'].map(w=>line(w,'Terra')).join('')+(!over&&!result?line(a.at,target,'route'):'')+'</svg>'+
+ Object.entries(points).map(([w,[x,y,color]])=>{
+ const here=army.map((u,i)=>!u.dead&&u.at===w?(i?'Iron':'Sons')+' '+u.units:'').filter(Boolean).join(' · ')
+ const label=w==='Terra'?' ♜ '+garrison:''
+ const guard=fists>=0&&w===(round<11?'Inwit':'Terra')?'Fists '+fists:''
+ return '<button id="'+w+'" class="world '+(target===w?'target':'')+'" style="left:'+x+'%;top:'+y+'%;--tone:'+color+'" onclick="aim(this.id)" '+(result||over?'disabled':'')+'><b class="orb">'+(w==='Terra'?'♜':here?'➤':'')+'</b><span>'+w+label+'</span><em>'+[guard,here].filter(Boolean).join(' / ')+'</em></button>'
+ }).join('')+'<div id="notice">'+notice+'</div>'
+ $('fleet').innerHTML=army.map((u,i)=>'<button class="'+(i===active?'selected':'')+'" onclick="select('+i+')" '+(u.done||u.dead||result||over?'disabled':'')+'>'+u.name+'<small>'+(u.dead?'Broken':u.units+' units · '+u.at+(u.done?' · Done':''))+'</small></button>').join('')
+ const panel=$('orders')
+ const title='<div class="tag center">'+a.name+'</div>'
+ if(result){
+ panel.innerHTML=title+'<h2 class="center">'+(over||result.title)+'</h2>'+result.body+'<button class="primary" onclick="'+(over?'reset()':'advance()')+'">'+(over?'Play again':army.some(u=>!u.done&&!u.dead)?'Next Legion':'Begin round '+(round+1))+'</button><button onclick="logbook()">Battle log</button>'
+ return
+ }
+ const friendly=['Cthonia','Tallarn'].includes(target),fight=enemy||target==='Terra'
+ const route=a.at===target?'In orbit over '+target:a.at+' → '+target
+ const check=(key,checked,label,desc)=>'<label><input type="checkbox" '+(checked?'checked':'')+' onchange="'+key+'=this.checked;render()"><span>'+label+'<small>'+desc+'</small></span></label>'
+ panel.innerHTML=title+'<h2 class="center">'+(fight?'Assault ':friendly?'Regroup at ':'Scout ')+target+'</h2><p class="center muted">'+route+'</p>'+
+ (fight?'<div class="split"><div class="row"><span>Your attack</span><strong>'+dice+' dice'+(mod?' · +2 each':'')+'</strong></div><div class="row"><span>'+(enemy?'Imperial Fists':garrison?'Garrison':'Palace walls')+'</span><strong>'+defense+' '+(defense===1?'die':'dice')+(enemy?' · +2 each':'')+'</strong></div></div>'+
+ (enemy?'':active===1?'<small>Lord of Iron adds 2 to each siege die.</small>':'')+
+ (active===0&&!spent?check('command',command,'Warmaster’s Command','+2 per die · Once per game'):'')+
+ (corruption<12?check('gift',gift,'Gift of Chaos','+2 dice · +2 corruption'):'<small>Chaos exhausted</small>')+
+ '<p class="warn">'+(price?'Both Legions lose 1 unit before this roll.':corruption<12?'At '+(corruption<6?6:12)+' corruption, each Legion loses 1 unit.':'Corruption has reached its limit.')+'</p><button class="primary" onclick="act(true)">Confirm assault</button>':
+ friendly?'<p>Each friendly base can raise one unit for a Legion already in orbit. Mustering uses the whole turn.</p>':'<p>The Imperial Fists have left Inwit. Attack Terra before relief arrives.</p>')+
+ (a.at==='Cthonia'||a.at==='Tallarn'?'<button onclick="muster()" '+(a.units>=a.cap?'disabled':'')+'>Muster at '+a.at+' (+1)</button>':'')+
+ (a.at!==target?'<button onclick="act(false)">Jump only</button>':'<button onclick="act(false)">Hold position</button>')+
+ '<small class="center">Select a world to change orders. Take Terra by winning once after its garrison reaches zero.</small>'
+}
+</script>
+<script>
+function finish(title,body){
+ const a=army[active];a.done=true
+ if(army[0].dead)over='The Warmaster falls'
+ if(!over&&round===14&&army.every(u=>u.done||u.dead))over='Relief fleets arrive'
+ if(over)body+='<h3>'+(over==='Terra falls'?'Traitor victory':'Loyalist victory')+'</h3>'
+ historyLog.unshift('<p><b>Round '+round+' · '+a.name+' · '+a.at+'</b></p>'+body)
+ result={title,body};gift=command=false;render()
+}
+function advance(){
+ if(!result||over)return
+ result=null
+ if(army.every(u=>u.dead||u.done)){
+ round++;army.forEach(u=>u.done=false)
+ }
+ select(army.findIndex(u=>!u.done&&!u.dead))
+}
+function muster(){
+ const a=army[active]
+ if(result||over||a.units>=a.cap||!['Cthonia','Tallarn'].includes(a.at))return
+ a.units++;target=a.at
+ finish('Reinforcements','<p>'+a.name+' now have '+a.units+' units at '+a.at+'.</p>')
+}
+function roll(n,bonus){return Array.from({length:n},()=>1+Math.floor(6*Math.random())+bonus)}
+function total(d){return d.reduce((x,y)=>x+y,0)}
+function diceRow(name,d){return '<div><div class="row"><span>'+name+'</span><strong>'+total(d)+'</strong></div>'+d.map(v=>'<span class="die">'+v+'</span>').join('')+'</div>'}
+function act(attack){
+ if(!attack)gift=command=false
+ if(result||over)return
+ const {a,enemy,price,dice,mod,defense}=stats(),from=a.at
+ a.at=target
+ if(!attack)return finish(from===target?'Position held':'Jump complete','<p>'+a.name+' hold orbit over '+target+'.</p>')
+ if(gift)corruption+=2
+ if(price)army.forEach(u=>u.units=Math.max(0,u.units-1))
+ if(command)spent=true
+ const left=roll(dice,mod),right=roll(defense,enemy?2:0),win=total(left)>total(right)
+ let text
+ if(!win){
+ if(a.units===0){a.dead=true;text=a.name+' have been broken.'}
+ else {a.units--;text=a.name+' lose 1 unit. '+a.units+' remain.'}
+ }else if(enemy){
+ fists--;text=fists<0?'The Imperial Fists are broken.':'Imperial Fists lose 1 unit. '+(fists?fists+' remain.':'Defeat their leader to break the Legion.')
+ }else if(garrison>0){
+ garrison--;text='Terra loses 1 defender. '+(garrison?garrison+' remain.':'Win one more siege to take the palace.')
+ }else{over='Terra falls';text='Your Legions have seized the Imperial Palace.'}
+ finish(win?'Battle won':'Attack repelled',diceRow(a.name,left)+diceRow(enemy?'Imperial Fists':'Terra',right)+'<small>Totals include bonuses.'+(total(left)===total(right)?' Ties favor defenders.':'')+'</small><p class="split">'+text+'</p>'+(gift?'<p class="warn">Corruption rose to '+corruption+'. '+(price?'The warp took 1 unit from each Legion with units remaining.':'')+'</p>':''))
+}
+function modal(html){
+ $('book').innerHTML=html+'<button onclick="$(\'book\').close()">Return to map</button>'
+ $('book').showModal()
+}
+function logbook(){modal('<h2>Battle log</h2>'+ (historyLog.join('<hr>')||'<p>No orders issued yet.</p>'))}
+function restartPrompt(){
+ modal(`<h2>Restart siege?</h2><p>Current orders and battle history will be lost.</p><button onclick="reset();$('book').close()">Restart</button>`)
+}
+function guide(){modal(`<h2>Assault Terra</h2>
+<p>Take Terra before the end of round 14. Each round, give both Legions one order. Select either Legion below the map, then select a world. Confirming an assault includes the jump.</p>
+<h3>Break the defenses</h3><p>Every unit rolls one six-sided die. Higher total wins. Defenders win ties. The loser loses one unit. At zero, a leader or palace still rolls one die. Beat it once more to destroy the Legion or capture Terra. Losing the Sons of Horus ends the game.</p>
+<h3>The siege</h3><p>The Imperial Fists move from Inwit to Terra at the start of round 11. They add 2 per defense die and must be defeated before the siege can continue. You can engage them early at Inwit. The Iron Warriors get +2 per die against the palace only.</p>
+<h3>Choose your price</h3><p>Warmaster’s Command adds 2 per die once. A Gift adds two dice for one battle. At 6 and 12 corruption both Legions lose a unit before rolling. Muster at Cthonia or Tallarn to recover a unit instead of attacking.</p>
+<small>Local siege scenario · All four worlds are within one jump in this demo. Defenders follow a fixed schedule. Reloading starts over.</small>
+<button onclick="logbook()">Battle log</button><button onclick="restartPrompt()">Restart siege</button>`)}
+reset()
+</script>
+</html>
+

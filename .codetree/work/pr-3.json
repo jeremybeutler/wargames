@@ -1,0 +1,15 @@
+{
+  "planned": false,
+  "created": "2026-12-22T16:07:04Z",
+  "items": [],
+  "title": "Show the current starting armies and keep hard bots from counting hidden enemies",
+  "base": "071a93bca6bc872c4bcaff203d94d490c390a630",
+  "head": "9d610eb0132db4a13ac172de831de35ba7ffd036",
+  "github": {
+    "number": 3,
+    "url": "https://github.com/jeremybeutler/wargames/pull/3",
+    "by": "jeremybeutler",
+    "repo": "jeremybeutler/wargames",
+    "state": "OPEN"
+  }
+}
