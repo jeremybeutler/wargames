@@ -5,10 +5,11 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 const props = defineProps({
   team: { type: String, default: '' },
+  fires: Boolean,
 })
 const emit = defineEmits(['close', 'rules'])
 
-const STEPS = [
+const classic = [
   {
     scene: 'war', eyebrow: 'The war',
     title: 'Two sides, one Ring',
@@ -53,9 +54,29 @@ const STEPS = [
   },
 ]
 
+const STEPS = computed(() => {
+  if (!props.fires) return classic
+  const steps = [...classic]
+  steps[3] = { ...steps[3], text: 'After a normal march, attack an enemy or stronghold at your destination. Roll a die per unit. The defender wins ties. The loser loses one unit.' }
+  steps[6] = { ...steps[6], text: 'Choose End turn when you are done. Lighting a beacon ends your turn immediately. If you stopped partway, tap Continue beside the remaining miles next turn.' }
+  steps.splice(2, 1, {
+    scene: 'move', eyebrow: 'Step 1 · Move',
+    title: 'Stay hidden or break cover?',
+    text: 'Tap Move and choose a destination. If it is too far, march partway and continue next turn. Roads are fast and exposed. The wilds offer cover.',
+    tip: 'Before moving, a forced march gives 5 extra points. Everyone sees you this round. You cannot attack or wear the Ring, and lose 3 points next turn.',
+  }, {
+    scene: 'hold', eyebrow: 'Fires of Middle-earth',
+    title: 'Race to the beacons',
+    text: 'Tap Weathertop, Amon Hen or Black Gate to plan a march. The first party to light a beacon reveals its position and ends its turn. Each beacon burns once.',
+    tip: shadow.value
+      ? 'Rally 2 units or add up to 3 burden to draw the Eye toward the Ring-bearer.'
+      : 'Rally 2 units or remove up to 3 burden. An ally can light the fire while the Ring-bearer stays hidden.',
+  })
+  return steps
+})
 const step = ref(0)
-const card = computed(() => STEPS[step.value])
-const last = computed(() => step.value === STEPS.length - 1)
+const card = computed(() => STEPS.value[step.value])
+const last = computed(() => step.value === STEPS.value.length - 1)
 const shadow = computed(() => props.team === "Sauron's Forces")
 
 function next() { if (last.value) emit('close'); else step.value += 1 }

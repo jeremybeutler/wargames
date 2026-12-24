@@ -34,3 +34,11 @@ Jeremy chose neither trial as it stood: he wants both full campaigns reworked, w
 Bot games found two faults. Sauron won 29 of 30 under the new Ring rules, because a forced march could end in an attack on Frodo; it can't now, and the Free Peoples won 19 of 30 (16 of 30 on the classic rules in the same run). Many Thrones games had no winner after 60 rounds; the Great Council now ends every Kingsroad game by round 12 (60 of 60, 3, 5 and 7 houses). Bots with no good fight go back to their nearest castle to raise troops.
 
 Defaults: council after round 12, press costs 2 gold, the Dead stop at 8 units, beacons give 2 units or 3 burden, forced march +5 then -3. Also includes the repainted Westeros map, and removes the hairlines between its zoom tiles. Bots can't show how people bargain or whether 12 rounds feels right.
+
+## Phase 5B · step 2 verification
+
+Preserved the first campaign version as ad9f52a. Applied only the reviewed difference to Claude’s committed work. The tree at b2846bb matches 8faf752 exactly. No branch merge. Updated both first-run guides and the Council tiebreak explanation. The revised phases 6–10 are playtest questions pending Jeremy’s decision. Classic remains the default.
+
+170 Maven tests, Vite build and the worker test passed. scripts/check-campaigns.cjs hosted both options in Chrome at 375×812 and 1280×812, checked returning Classic players get the new guides once, reloaded, marched to White Harbor, rallied at Weathertop and started a partial march toward Black Gate. Classic also passed phone checks down to 360×440. Screenshots are in backend/target/check/verified*.png locally.
+
+Claude’s separate uncommitted alert and audio work remains in its checkout. Its build, 170 backend tests and simulated device guidance and reopening checks passed. No physical phones, live push, audio playback or group playtest. Earlier balance runs are Claude’s recorded results.

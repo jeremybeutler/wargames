@@ -311,6 +311,25 @@ as much as adding one.
 4. Stop so Jeremy can play it with friends before anything more is added. He decides whether it becomes the
    default or is dropped.
 
+## Revised phases 6 to 10 · proposed for the first playtest
+
+Jeremy chose full campaigns with a single named stop per march in Westeros. Keep Classic as
+the default until the group compares it with The Kingsroad and Fires of Middle-earth.
+Pause development here for that playtest. These are the questions for the next pass.
+
+| Phase | What to try | What to decide |
+| --- | --- | --- |
+| 6 · Sieges | Save two gold to press the siege, then try spending it on troops instead. | Keep the current dice unless repeated sieges still drag. Defer garrison transfers. |
+| 7 · Waiting | Pick the next stop while a rival acts. Change it after a storm or an attack. | Keep confirmation on the player's turn. Only consider a saved private order if people miss turns. |
+| 8 · Objectives | Race for great seats or divert a party to a beacon. | Check whether players can explain their next goal before adding secret objectives or cards. |
+| 9 · Routes | Compare island starts with inland houses. In Middle-earth, compare staying hidden with breaking cover. | Tune links and march costs before adding castle powers or trade. |
+| 10 · Endings | Play to the Council with three and seven houses. Compare end time, leader changes and turns spent watching. | Decide whether twelve rounds works and whether eliminated players need another role. |
+
+The original ideas below are retained for reference. They are outside this playtest.
+
+<details>
+<summary>Earlier proposals for phases 6 to 10</summary>
+
 ## Phase 6: Risk-style battles and garrisons
 
 *Phases 6 to 10 go ahead as written only if phase 5B keeps them.*
@@ -423,6 +442,8 @@ Bots must use both sensibly. Test that opponents never receive them in any API a
   - Keep recordings out of the 2-second polling answer; load them only when opened. Check their size,
     because the server has 512 MB and a small database.
   - "Share" makes a picture of the final map with the awards. A public replay link needs Jeremy's OK.
+
+</details>
 
 ## Side job: sharper Westeros map tiles
 

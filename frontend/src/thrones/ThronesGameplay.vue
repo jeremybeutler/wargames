@@ -21,7 +21,7 @@ const emit = defineEmits(['exit'])
 
 const API = '/api/thrones'
 const SAVED_KEY = 'thrones-saved-seats'
-const GUIDE_KEY = 'thrones-guide-seen'
+const guideKey = () => linked.value ? 'thrones-kingsroad-seen' : 'thrones-guide-seen'
 // Bump MAP_ART when the map art changes: browsers keep map images for a day.
 const MAP_ART = 'v=3'
 const MAP_IMAGE = `/map-assets/westeros/map.webp?${MAP_ART}`
@@ -790,7 +790,7 @@ function show(gameView) {
   if (firstLoad && view.value === 'game' && window.innerWidth <= 760) window.setTimeout(centerOnOwn, 300)
   if (view.value === 'game' && !isHost.value) {
     let seen = true
-    try { seen = Boolean(localStorage.getItem(GUIDE_KEY)) } catch { /* private mode */ }
+    try { seen = Boolean(localStorage.getItem(guideKey())) } catch { /* private mode */ }
     if (!seen && !guideOpen.value) openGuide()
   }
   if (gameView.longNight && !sessionNumber(`thrones-longnight-${gameView.code}`)) {
@@ -1084,7 +1084,7 @@ function openGuide() {
 }
 function closeGuide() {
   guideOpen.value = false
-  try { localStorage.setItem(GUIDE_KEY, '1') } catch { /* private mode */ }
+  try { localStorage.setItem(guideKey(), '1') } catch { /* private mode */ }
 }
 
 // ------------------------------------------------------------------ lobby helpers
@@ -1210,7 +1210,7 @@ onBeforeUnmount(() => {
           <h3>The Kingsroad</h3>
           <p>March once to a connected location. Blue crossings close in storms. Greyjoy can sail between southern ports. Dragons reach up to two links away. Pass the Wall through a castle your side holds until it falls.</p>
           <p>Win an assault against a garrison and spend 2 gold for one more assault once your attacks run out. Each army of the Dead can grow to 8 units.</p>
-          <p><b>The Great Council</b> meets when round {{ COUNCIL_ROUND }} ends. If nobody has won, it crowns the side missing the fewest great seats: out of 4 alone, or 6 for two allies. Ties go to more castles per house, then more gold. Oathbreakers are passed over. If the Dead hold more great seats than the leader, winter wins.</p>
+          <p><b>The Great Council</b> meets when round {{ COUNCIL_ROUND }} ends. If nobody has won, it crowns the side closest to its goal of 4 great seats alone or 6 with an ally. Ties go to more castles per house, then more gold per house, then earlier turn order. The Council passes over oathbreakers unless every side has one. If the Dead hold more great seats than the leader, winter wins.</p>
         </template>
         <template v-else>
         <h3>Movement</h3>

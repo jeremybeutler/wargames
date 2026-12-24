@@ -110,11 +110,11 @@ const hostTeamUnits = computed(() => hostRoster.value
   .filter(party => party.team === 'Free Peoples').reduce((sum, party) => sum + party.units, 0))
 const rulesOpen = ref(false)
 // The illustrated walkthrough: shown once to each player when their campaign starts.
-const TUTORIAL_KEY = 'wotr-tutorial-seen'
+const tutorialKey = () => game.value?.rulesVersion >= 2 ? 'wotr-fires-seen' : 'wotr-tutorial-seen'
 const tutorialOpen = ref(false)
 function closeTutorial() {
   tutorialOpen.value = false
-  try { localStorage.setItem(TUTORIAL_KEY, '1') } catch { /* private mode */ }
+  try { localStorage.setItem(tutorialKey(), '1') } catch { /* private mode */ }
 }
 function closeRulesOnEscape(event) {
   if (event.key === 'Escape') rulesOpen.value = false
@@ -1933,7 +1933,7 @@ let glideTimer = 0
 watch(() => game.value?.status === 'campaign' && Boolean(game.value?.ownCharacterId), playing => {
   if (!playing || tutorialOpen.value) return
   let seen = true
-  try { seen = Boolean(localStorage.getItem(TUTORIAL_KEY)) } catch { /* private mode */ }
+  try { seen = Boolean(localStorage.getItem(tutorialKey())) } catch { /* private mode */ }
   if (!seen) tutorialOpen.value = true
 }, { immediate: true })
 function glideCamera(x, y) {
@@ -2026,7 +2026,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <WotrTutorial v-if="tutorialOpen" :team="ownParty?.team || ''" @close="closeTutorial"
+    <WotrTutorial v-if="tutorialOpen" :team="ownParty?.team || ''" :fires="game?.rulesVersion >= 2" @close="closeTutorial"
       @rules="closeTutorial(); rulesOpen = true" />
     <div v-if="rulesOpen" class="rules-backdrop" @click.self="rulesOpen = false">
       <section class="rules-sheet" role="dialog" aria-modal="true" aria-labelledby="rules-title">
