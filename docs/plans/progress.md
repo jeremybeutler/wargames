@@ -48,3 +48,9 @@ Claude’s separate uncommitted alert and audio work remains in its checkout. It
 New Thrones games use named destinations, route planning, the siege follow-up and capped Dead. Classic (v4) has no Council. The optional Council (v3) ends after 12 rounds. Saved games keep their rules. Simultaneous starts reproduced a snow cache exception, fixed with a concurrent map. Ported Claude’s existing audio and alert work, fixed completed-seat reopening and stale guide callbacks. The source checkout is untouched.
 
 172 backend tests, Vite, the worker test and both Chrome test scripts passed at 375 and 1280 for both games. Checked a Classic and Council march, both Ring journeys, effects scheduling, independent switches, reload, simulated consent, subscriptions, test alerts, opt-out and standalone reopening. No live push, physical speakers or physical iPhone. Existing local MP3 files and notification keys are excluded.
+
+## Siegeworks · standalone battle preview
+
+Three original illustrated boards, attack or defense against a bot, six rotating cards, two roads, 150-second time limit. Separate from campaign combat and saves. Open /siege/index.html or generate the offline copy with scripts/package-siege.cjs. Fixed the setup board refresh and missing offline card art.
+
+172 Maven tests, Vite, worker test, campaign and alert checks passed. Four engine tests include 96 simulations. Nine Chrome games at 1280×812, 375×812 and 360×640 completed with accelerated frames, including both outcomes, dragging, orders, pause, rematch and changing sites. Also checked live animation and offline touch deployment. No physical device, multiplayer or human balance testing.

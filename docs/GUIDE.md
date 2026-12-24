@@ -659,3 +659,12 @@ Set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY to a matching base64url Web Push key 
 If alerts are off, a short guide opens after a player takes a seat, once per game and never over a tutorial or battle. It shows the steps for that device: allow the prompt, unblock a blocked browser, open the page outside a chat app, or on iPhone add the game to the Home Screen and move the seat there with one pasted code. **Seat > Show me how** opens it again. A device that already said yes gets them without being asked. In **Seat** choose the events you want. Clear all and save to stop; that device is not asked again. One browser receives alerts per seat. Recovering or transferring the seat clears delivery. A visible game suppresses alerts. A phone that is asleep or offline still gets them for up to an hour, or a minute for the one-minute warning. Opening one takes you back to your seat. Messages contain no map positions or battle details.
 
 On iPhone add the game to your Home Screen first. Have your game and recovery codes ready in case the installed app has separate cookies. iPhone notification settings control vibration. Alerts and countdowns cannot run while the free host sleeps.
+
+## Siegeworks battle preview
+
+Choose **Try a stronghold battle** on the campaign chooser, or open `/siege/index.html`. This is a local single-player simulation. No network orders, campaigns, accounts or saved games are involved. To make an offline HTML copy run `node scripts/package-siege.cjs` and open `backend/target/check/Siegeworks.html`.
+
+- Attack from the bottom. Break either gate and destroy the keep before time expires. Defend from the top by holding the keep for 150 seconds or destroying the enemy camp. Your side is blue.
+- Drag cards to the left or right road, or select a card and tap a lane. The four-card hand rotates through six troops. Supply grows faster during the last 40 seconds. Use Bombard to damage an enemy lane or Sally to stun troops and reinforce a gate.
+- Ice slows attackers at Winterfell. Red Keep gates burn their own lane when breached. Minas Tirith repairs surviving gates after five quiet seconds.
+- Keys 1–4 select cards, Space selects an available special order, arrows deploy, Escape pauses. Pause also offers restart and stronghold selection.

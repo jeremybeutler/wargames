@@ -2172,6 +2172,7 @@ onBeforeUnmount(() => {
             <span class="campaign-choice-go" aria-hidden="true">→</span>
           </button>
         </div>
+        <a class="siege-preview" href="/siege/index.html">⚔ Siegeworks · Try a stronghold battle</a>
         <div class="welcome-divider"><span>or join a game in progress</span></div>
         <form class="join-form" @submit.prevent="findGame">
           <label for="game-code">GAME CODE</label>
@@ -3308,6 +3309,8 @@ onBeforeUnmount(() => {
 
 /* ---------- Campaign chooser ---------- */
 .welcome-card.chooser-card { width: min(100%, 680px); }
+.siege-preview {display:block;margin:12px 0 0;padding:10px;border:1px solid #ac895666;border-radius:6px;color:var(--cine-gold-hi);font:16px Georgia,serif;text-align:center;text-decoration:none;background:#211c18}
+.siege-preview:hover,.siege-preview:focus-visible {border-color:var(--cine-gold-hi)}
 .campaign-list { display: grid; gap: 12px; margin-top: 6px; }
 .campaign-choice {
   position: relative; display: grid; grid-template-columns: 112px 1fr auto; align-items: stretch; gap: 0;
