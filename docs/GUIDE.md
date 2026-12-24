@@ -247,6 +247,17 @@ every attacking die, but a failed probe costs nothing. Bots always assault.
 
 There is no round limit.
 
+### New rules: Fires of Middle-earth
+
+An option when hosting; classic rules stay the default, and a game keeps the rules it started with.
+
+- **Beacons** stand at Weathertop, Amon Hen and the Black Gate. The first party to light one is revealed
+  and its turn ends. It rallies 2 units, or moves the Ring's burden by 3 (down for the Free Peoples, up
+  for Sauron). Each can be lit once.
+- **Forced march**, before moving: 5 more movement now, 3 less next turn. You are seen for the round and
+  can't attack or wear the Ring that turn.
+- **Long marches.** Aim past your range to go as far as you can, then continue next turn.
+
 ### The Ring's burden
 
 Carrying the Ring wears on its bearer. The burden runs from 0 to 12, every
@@ -326,6 +337,14 @@ it; the button of that name opens it again, with a link to the full rules. In sh
   Dead win if every living house falls, or if they hold every castle. Neutral
   castles start with small garrisons (1, or 2 for great seats and cities) so the
   map can be taken.
+- **New rules: The Kingsroad**, an option when hosting (classic rules stay the default):
+  - March once a turn from one named place to a linked one, by land or sea. No movement points, and no
+    trouble on the road. Storms close sea routes. Greyjoy sails between southern ports; dragons fly two links.
+  - Win an assault on a garrison that still holds, and you can pay 2 gold for one more assault that turn.
+  - Each army of the Dead stops growing at 8 units.
+  - **The Great Council** meets when round 12 ends. If nobody has won, it crowns the side missing the
+    fewest great seats (of 4 alone, 6 for two allies), then the most castles per house, then the most gold.
+    Oathbreakers are passed over. If the Dead hold more great seats than the leader, winter wins.
 - **Your turn.** Collect gold (1 a castle, 2 for your own seat, 3 for King's
   Landing), move once, then fight once. Gold raises troops (2 each, 2 a turn) in a
   castle you hold. The turn card shows the steps and lights the next one.

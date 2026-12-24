@@ -1227,7 +1227,7 @@ function toggleMapMarker(marker) {
 }
 
 function canAttackMarker(marker) {
-  return isMyTurn.value && !ownParty.value?.attacked
+  return isMyTurn.value && !ownParty.value?.attacked && !game.value.forced
     && contactTargets.value.some(target => target.id === marker.id)
 }
 
@@ -2047,7 +2047,7 @@ onBeforeUnmount(() => {
         <template v-if="game?.rulesVersion >= 2">
           <h3>Fires of Middle-earth</h3>
           <p>The first party to light each beacon reveals its position and ends its turn. Rally two units, or change the burden by three. The Free Peoples relieve it. Sauron increases it and can wake the Eye.</p>
-          <p>Aim beyond your range to march partway, then continue next turn. Before moving, a forced march gives five extra movement points at the cost of three next turn. You remain visible for the round and cannot wear the Ring.</p>
+          <p>Aim beyond your range to march partway, then continue next turn. Before moving, a forced march gives five extra movement points at the cost of three next turn. You remain visible for the round, and cannot attack or wear the Ring this turn.</p>
         </template>
         <h3>Movement</h3>
         <ul>
@@ -2658,7 +2658,7 @@ onBeforeUnmount(() => {
               </template>
               <template v-else>
                 <button v-if="canMove" class="gold-button" type="button" :disabled="isSubmitting" @click="startMove">➜ Move</button>
-                <template v-if="!ownParty.attacked">
+                <template v-if="!ownParty.attacked && !game.forced">
                   <button v-for="target in contactTargets" :key="target.id" class="action-button dock-attack" type="button"
                     :disabled="isSubmitting" @click="attack(target.id)">⚔ {{ target.name }}</button>
                 </template>
@@ -2800,7 +2800,7 @@ onBeforeUnmount(() => {
                 </p>
                 <TacticPicker v-model="tactic" :against-walls="contactTargets.every(target => target.kind === 'city')" :ally-near="allyNear" />
                 <button v-for="target in contactTargets" :key="target.id" class="battle-button" type="button"
-                  :disabled="ownParty.attacked || isSubmitting" @click="attack(target.id)">
+                  :disabled="ownParty.attacked || game.forced || isSubmitting" @click="attack(target.id)">
                   <strong>⚔ {{ targetTactic(target) !== 'assault' ? `${tactics[targetTactic(target)]}: ` : '' }}{{ target.kind === 'city' ? 'Attack stronghold' : 'Resolve battle' }}</strong>
                   <span>{{ target.label }} · your {{ attackDice(ownParty) }} vs {{ target.defenseDice ?? '?' }} {{ target.defenseDice === 1 ? 'die' : 'dice' }}</span>
                 </button>
@@ -3871,8 +3871,9 @@ onBeforeUnmount(() => {
   .garrison-pips { gap: 1px; }
   .garrison-pips i { width: 3px; height: 3px; }
   .ring-site-icon { width: 16px; height: 16px; border-width: 1.5px; font-size: 12px; box-shadow: 0 0 0 2px #8c492f77; }
-  .map-zoom-controls { top: 8px; right: 8px; grid-template-columns: 32px; gap: 4px; padding: 4px; }
+  .map-zoom-controls { top: 8px; right: 8px; grid-template-columns: minmax(32px, auto); gap: 4px; padding: 4px; }
   .map-zoom-controls button { min-height: 32px; font-size: 16px; }
+  .map-zoom-controls .map-follow { padding: 0 5px; letter-spacing: 0; }
   .map-zoom-controls span, .map-zoom-controls button[aria-label="Reset map view"] { display: none; }
   .map-instruction { top: 8px; padding: 6px 10px; font-size: 10px; }
   .mobile-dock { position: relative; z-index: 31; display: grid; gap: 6px; flex: none; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid #314247; background: #111e23; }

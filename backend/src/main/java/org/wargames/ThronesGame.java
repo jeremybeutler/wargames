@@ -46,6 +46,8 @@ final class ThronesGame {
     private final Map<Double, List<TerrainRegion>> snowCache = new HashMap<>();
 
     static final int PRESS_COST = 2, DEAD_LIMIT = 8;
+    /** The Kingsroad ends here: the Great Council crowns whoever is closest to their goal. */
+    static final int COUNCIL_ROUND = 12;
     final WesterosRoutes routes;
 
     ThronesGame(ThronesMap map, Random random) {
@@ -1433,6 +1435,36 @@ final class ThronesGame {
         }
         if (!winners.isEmpty()) declare(room, winners.stream().map(m -> m.id).toList(),
             winners.stream().map(m -> m.name).collect(Collectors.joining(" and ")) + " won with " + best + " great seats.");
+        else if (WesterosRoutes.enabled(room) && room.round >= COUNCIL_ROUND) greatCouncil(room, living, deadIds);
+    }
+
+    /**
+     * The side missing the fewest great seats (of 4 alone, or 6 for two allies) is crowned. Ties go
+     * to more castles per house, then more gold per house, then the earlier turn. Oathbreakers are
+     * passed over unless nobody else is left. The Dead take the realm if they hold more great seats.
+     */
+    private void greatCouncil(Room room, List<House> living, List<String> deadIds) {
+        List<List<House>> sides = new ArrayList<>();
+        for (String id : room.turnOrderIds) {
+            House h = house(room, id);
+            if (living.contains(h) && sides.stream().noneMatch(team -> team.contains(h))) sides.add(side(room, h));
+        }
+        List<List<House>> loyal = sides.stream()
+            .filter(team -> team.stream().noneMatch(m -> m.oathbreakerUntil >= room.round)).toList();
+        List<House> crowned = (loyal.isEmpty() ? sides : loyal).stream().min(Comparator
+            .<List<House>>comparingLong(team -> (team.size() == 1 ? SOLO : PAIR) - score(room, team.get(0).id))
+            .thenComparingDouble(team -> -castlesHeld(room, team) / (double) team.size())
+            .thenComparingDouble(team -> -team.stream().mapToInt(m -> m.gold).sum() / (double) team.size()))
+            .orElseThrow();
+        long seats = score(room, crowned.get(0).id);
+        long dead = deadIds.stream().mapToLong(id -> greatSeats(room, id)).sum();
+        if (dead > seats) {
+            declare(room, deadIds, "The Great Council never meets. The Dead hold " + dead + " great seats: winter wins.");
+            return;
+        }
+        declare(room, crowned.stream().map(m -> m.id).toList(), "The Great Council crowns "
+            + crowned.stream().map(m -> m.name).collect(Collectors.joining(" and ")) + " with " + seats
+            + (seats == 1 ? " great seat." : " great seats."));
     }
 
     long castlesHeld(Room room, List<House> side) {

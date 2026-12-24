@@ -513,7 +513,7 @@ final class WarBot {
     }
 
     private boolean attackHereIfWorthIt() {
-        if (bot.attacked || !stillMyTurn()) return false;
+        if (bot.attacked || bot.forced || !stillMyTurn()) return false;
         Party defender = visibleEnemies().stream()
             .filter(party -> GameSessionController.sameLocation(bot.x, bot.y, party.x, party.y))
             .findFirst().orElse(null);
@@ -678,7 +678,10 @@ final class WarBot {
         if (mapDistance(bot.x, bot.y, x, y) < 0.3) return;
         double reach = 1;
         double cost = actions.cost(room,bot,x,y);
-        if (room.rulesVersion >= 2 && !isRingBearer() && !bot.forced && !bot.hidden
+        // A forced march can't attack, so it is only worth it to win the race to a beacon.
+        boolean beacon = GameSessionController.beacons(room).stream()
+            .anyMatch(site -> site.owner() == null && mapDistance(site.x(), site.y(), x, y) < 0.3);
+        if (beacon && !isRingBearer() && !bot.forced && !bot.hidden
                 && cost > bot.movementRemaining && cost <= bot.movementRemaining + 5) {
             GameSessionController.forceMarch(room,bot);
         }

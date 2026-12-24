@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Random;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.wargames.ThronesGame.RuleException;
 import org.wargames.ThronesState.Castle;
+import org.wargames.ThronesState.Coalition;
 import org.wargames.ThronesState.House;
 import org.wargames.ThronesState.Room;
 
@@ -108,6 +110,60 @@ class ThronesGameTest {
             assertTrue(h.units <= 8);
             assertFalse(game.routes.legal(game,r,h).containsValue("sail"));
         }
+    }
+
+    /** A linked game at the end of the council's round, with only these great seats held. */
+    private Room council(int stark, int lannister) {
+        Room r = modern();
+        r.rulesVersion = 3;
+        r.round = ThronesGame.COUNCIL_ROUND;
+        give(r,stark,"stark");
+        give(r,lannister,"lannister");
+        return r;
+    }
+
+    @Test void theGreatCouncilCrownsWhoeverIsClosest() {
+        Room early = council(2,1);
+        early.round -= 1;
+        game.endRound(early);
+        assertTrue(early.winners.isEmpty());
+
+        Room classic = council(2,1);
+        classic.rulesVersion = 2;
+        game.endRound(classic);
+        assertTrue(classic.winners.isEmpty());
+
+        Room r = council(2,1);
+        game.endRound(r);
+        assertEquals(List.of("stark"),r.winners);
+        assertTrue(r.winnerText.contains("Great Council"));
+
+        // Level on seats: the house with more castles, whatever the turn order.
+        Room level = council(2,2);
+        level.castles.stream().filter(c -> !c.great).findFirst().orElseThrow().owner = "lannister";
+        game.endRound(level);
+        assertEquals(List.of("lannister"),level.winners);
+    }
+
+    @Test void theCouncilWeighsAlliesOathbreakersAndTheDead() {
+        // Two allies with 3 seats need 3 more; a lone house with 2 needs only 2.
+        Room allied = council(2,2);
+        give(allied,1,"targaryen");
+        Coalition pair = new Coalition();
+        pair.members = new ArrayList<>(List.of("stark","targaryen"));
+        allied.coalitions.add(pair);
+        game.endRound(allied);
+        assertEquals(List.of("lannister"),allied.winners);
+
+        Room broken = council(3,1);
+        house(broken,"stark").oathbreakerUntil = broken.round;
+        game.endRound(broken);
+        assertEquals(List.of("lannister"),broken.winners);
+
+        Room winter = council(2,1);
+        give(winter,3,"dead");
+        game.endRound(winter);
+        assertEquals(DEAD_ARMIES.stream().sorted().toList(),winter.winners.stream().sorted().toList());
     }
 
     @Test void siegeOpeningCanBeBoughtOnlyOnce() {

@@ -979,6 +979,8 @@ public class GameSessionController {
 
     static void applyAttack(Room room, Party attacker, String targetId, Battle.Tactic tactic) {
         if (attacker.attacked) throw conflict("This party has already attacked this turn.");
+        // Without this, a sprint from out of reach catches the Ring-bearer before the Free Peoples can answer.
+        if (attacker.forced) throw conflict("A forced march leaves no strength to attack this turn.");
         List<Party> here = room.parties.stream()
             .filter(party -> party.alive && !party.team.equals(attacker.team)
                 && sameLocation(attacker.x, attacker.y, party.x, party.y))
@@ -1528,7 +1530,7 @@ public class GameSessionController {
         // Waiting for an order only on beacon tiles would give away a hidden party's destination.
         if (active.trouble != null || (room.rulesVersion >= 2 && active.hidden) || available(room,active) != null) return;
         boolean canMove = !active.moved && !active.attacked && active.movementRemaining > 0.0001;
-        boolean canAttack = !active.attacked && hasAttackTarget(room, active);
+        boolean canAttack = !active.attacked && !active.forced && hasAttackTarget(room, active);
         boolean canDestroyRing = "frodo".equals(active.id) && "frodo".equals(room.ringHolder)
             && atMountDoom(room, active);
         if (!canMove && !canAttack && !canDestroyRing) advanceTurn(room);

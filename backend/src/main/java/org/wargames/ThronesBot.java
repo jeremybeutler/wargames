@@ -203,6 +203,7 @@ final class ThronesBot {
                 .max(Comparator.comparingDouble(goal -> goal.value() * goal.odds()
                     / (1 + ThronesMap.distance(bot.x, bot.y, goal.x(), goal.y()) / 10)))
                 .orElse(null);
+            if (best == null && WesterosRoutes.enabled(room)) return nearestHold();
             if (best == null && bot.units < 3) return seat();
         } else {
             best = goals.stream()
@@ -211,6 +212,13 @@ final class ThronesBot {
                 .orElse(null);
         }
         return best == null ? null : new double[] {best.x(), best.y()};
+    }
+
+    /** With no fight worth taking, back to the closest castle of its own, where gold becomes troops. */
+    private double[] nearestHold() {
+        return room.castles.stream().filter(castle -> castle.owner.equals(bot.id))
+            .min(Comparator.comparingDouble(castle -> ThronesMap.distance(bot.x, bot.y, castle.x, castle.y)))
+            .map(castle -> new double[] {castle.x, castle.y}).orElse(null);
     }
 
     /** Home to the seat, to raise levies there. */

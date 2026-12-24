@@ -26,3 +26,11 @@ Local master passed 143 Maven tests and the Vite build. Played into four fresh c
 ## Phase 5B · step 1
 
 Played three full scripted games through the browser player API with shortened bot waits and 1,000-mile maps. Tyrell won R10, Baratheon R14, Greyjoy lost R39. No friends’ notes. Recommend Court. Separate local trials use 12 rounds, 10 councils, 12 nights. Early tests exposed abrupt defeats, so Road now protects homes and Watch has scouting. All six final desktop/phone games finished and restarted, plus 360px launcher checks. 158 Maven tests and Vite passed. Human thinking time, bargaining and physical phones unverified. Local screenshots in backend/target/check/gallery.html. Stop here for the choice.
+
+## Phase 5B · step 2, first version
+
+Jeremy chose neither trial as it stood: he wants both full campaigns reworked, with Thrones marches going from one named place to another. Codex wrote the Kingsroad (Thrones, rules version 3) and Fires of Middle-earth (Ring, rules version 2) as host options, then hit its usage limit before committing. Claude finished them on the branch `campaign-rework`.
+
+Bot games found two faults. Sauron won 29 of 30 under the new Ring rules, because a forced march could end in an attack on Frodo; it can't now, and the Free Peoples won 19 of 30 (16 of 30 on the classic rules in the same run). Many Thrones games had no winner after 60 rounds; the Great Council now ends every Kingsroad game by round 12 (60 of 60, 3, 5 and 7 houses). Bots with no good fight go back to their nearest castle to raise troops.
+
+Defaults: council after round 12, press costs 2 gold, the Dead stop at 8 units, beacons give 2 units or 3 burden, forced march +5 then -3. Also includes the repainted Westeros map, and removes the hairlines between its zoom tiles. Bots can't show how people bargain or whether 12 rounds feels right.

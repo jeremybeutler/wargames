@@ -64,6 +64,21 @@ class BeaconTest {
         assertThrows(ResponseStatusException.class,()->applyWearRing(room,hero));
     }
 
+    @Test void aForcedMarchCannotEndInAnAttack() {
+        Party sauron = new Party();
+        sauron.id = "sauron";
+        sauron.name = "Sauron";
+        sauron.team = "Sauron's Forces";
+        sauron.alive = true;
+        sauron.x = sauron.y = 30;
+        room.parties.add(sauron);
+        hero.hidden = false;
+        forceMarch(room,sauron);
+        assertThrows(ResponseStatusException.class,()->applyAttack(room,sauron,"frodo"));
+        assertTrue(hero.alive);
+        assertFalse(sauron.attacked);
+    }
+
     @Test void aDistantGoalTakesMultipleMarches() {
         room.mapWidthMiles = 1200;
         hero.movementRemaining = 12;

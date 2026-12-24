@@ -392,7 +392,7 @@ onBeforeUnmount(() => {
 /* Phones: the button sits top-left over the map (the bottom belongs to the action dock), and the
    panel drops down full width. */
 @media (max-width: 860px) {
-  .table-talk { top: 62px; bottom: auto; left: 10px; }
+  .table-talk { top: var(--talk-top, 62px); bottom: auto; left: 10px; }
   .talk-toggle { width: 40px; height: 40px; font-size: 17px; }
   .talk-panel { top: 48px; bottom: auto; width: calc(100vw - 20px); max-height: 62vh; }
 }

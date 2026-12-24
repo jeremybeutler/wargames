@@ -23,7 +23,7 @@ const API = '/api/thrones'
 const SAVED_KEY = 'thrones-saved-seats'
 const GUIDE_KEY = 'thrones-guide-seen'
 // Bump MAP_ART when the map art changes: browsers keep map images for a day.
-const MAP_ART = 'v=2'
+const MAP_ART = 'v=3'
 const MAP_IMAGE = `/map-assets/westeros/map.webp?${MAP_ART}`
 const TILE_MANIFEST = `/map-assets/westeros/tiles/tiles.json?${MAP_ART}`
 const BASE_MAP_WIDTH = 4096
@@ -278,7 +278,13 @@ watch(powerTargets, targets => {
 
 // ------------------------------------------------------------------ coalitions and the goal
 const modern = computed(() => game.value?.rulesVersion >= 2)
-const goalText = 'At round end hold 4 great seats alone or 6 with one ally. Most seats wins, ties play on.'
+const COUNCIL_ROUND = 12 // the lobby has no board yet; ThronesGame.COUNCIL_ROUND
+const goalText = computed(() => 'At round end hold 4 great seats alone or 6 with one ally. Most seats wins, ties play on.'
+  + (linked.value ? ` If nobody has by the end of round ${COUNCIL_ROUND}, the Great Council crowns whoever is closest.` : ''))
+/** Rounds left before the Great Council, counting this one; 0 when this game has none. */
+const councilIn = computed(() => board.value ? Math.max(1, board.value.councilRound - game.value.round + 1) : 0)
+const councilText = computed(() => councilIn.value === 1 ? 'The Great Council meets when this round ends.'
+  : `The Great Council meets in ${councilIn.value} rounds.`)
 const pactText = 'From round 2 with three living houses, two unallied houses with fewer than three great seats each can ally. At four combined, enemies gain one attack die against either. Leaving blocks wins and alliances through the next two rounds. A three-round truce only prevents attacks.'
 function truceWith(id) {
   return game.value?.truces?.find(p => [p.from,p.to].includes(id) && [p.from,p.to].includes(own.value?.id))
@@ -1071,7 +1077,7 @@ const legacyGuide = [
     text: 'When Winter comes, three armies of the Dead march south to take the realm. Fight them side by side to be forged in winter: +1 on every die for the rest of the game.' },
 ]
 const GUIDE = computed(() => modern.value ? legacyGuide.map((card,i) =>
-  linked.value && card.icon==='march' ? {...card,text:'Choose a shining route or a destination card. March one stop, fight there and recruit at your castles. Keep two gold to press a winning siege.'} : i===0 ? {...card,title:'Hold the great seats',text:goalText} : card.icon==='pact' ? {...card,text:pactText} : card) : legacyGuide)
+  linked.value && card.icon==='march' ? {...card,text:'Choose a shining route or a destination card. March one stop, fight there and recruit at your castles. Keep two gold to press a winning siege.'} : i===0 ? {...card,title:'Hold the great seats',text:goalText.value} : card.icon==='pact' ? {...card,text:pactText} : card) : legacyGuide)
 function openGuide() {
   guideStep.value = 0
   guideOpen.value = true
@@ -1133,6 +1139,7 @@ onBeforeUnmount(() => {
 <template>
   <main class="thrones-app">
     <TableTalk v-if="game && seat && game.chatMode && game.chatMode !== 'off' && ['lobby', 'game'].includes(view)"
+      :style="view === 'game' ? { '--talk-top': over ? '206px' : '106px' } : null"
       :key="`${game.code}:${seat}`" :api-base="`/api/thrones/${game.code}`" :seat="seat" :mode="game.chatMode"
       :side-color="side => side ? houseColor(side) : ''" />
     <header class="topbar">
@@ -1203,6 +1210,7 @@ onBeforeUnmount(() => {
           <h3>The Kingsroad</h3>
           <p>March once to a connected location. Blue crossings close in storms. Greyjoy can sail between southern ports. Dragons reach up to two links away. Pass the Wall through a castle your side holds until it falls.</p>
           <p>Win an assault against a garrison and spend 2 gold for one more assault once your attacks run out. Each army of the Dead can grow to 8 units.</p>
+          <p><b>The Great Council</b> meets when round {{ COUNCIL_ROUND }} ends. If nobody has won, it crowns the side missing the fewest great seats: out of 4 alone, or 6 for two allies. Ties go to more castles per house, then more gold. Oathbreakers are passed over. If the Dead hold more great seats than the leader, winter wins.</p>
         </template>
         <template v-else>
         <h3>Movement</h3>
@@ -1322,7 +1330,7 @@ onBeforeUnmount(() => {
         <h1>Raise your banners</h1>
         <label for="host-name">YOUR NAME</label>
         <input id="host-name" v-model="hostName" maxlength="30" placeholder="Host name" />
-        <CampaignChoice v-model="revised" title="The Kingsroad" detail="March between named places in one turn. Spend gold to press a siege." />
+        <CampaignChoice v-model="revised" title="The Kingsroad" detail="March between named places in one turn. Press sieges with gold. The Great Council ends the war after round 12." />
         <template v-if="!revised">
         <label for="map-miles">MAP WIDTH · {{ mapWidthMiles.toLocaleString() }} MILES</label>
         <input id="map-miles" v-model.number="mapWidthMiles" type="range" min="1000" max="6000" step="250" />
@@ -1410,11 +1418,11 @@ onBeforeUnmount(() => {
       <div class="statusbar">
         <button type="button" class="chip season" :class="game.season.toLowerCase()" :aria-expanded="seasonOpen"
           title="What does this season do?" @click="seasonOpen = !seasonOpen">
-          <span class="round-word">Round </span>{{ game.round }} · {{ game.season }}<small v-if="!game.longNight"> · the Long Night in {{ plural(winterIn, 'round') }}</small> <b class="chip-help">?</b>
+          <span class="round-word">Round </span>{{ game.round }} · {{ game.season }}<small v-if="!game.longNight"> · the Long Night in {{ plural(winterIn, 'round') }}</small><small v-else-if="councilIn"> · {{ councilIn === 1 ? 'the Council meets' : `the Council in ${councilIn} rounds` }}</small> <b class="chip-help">?</b>
         </button>
         <div v-if="seasonOpen" class="season-card" :class="game.season.toLowerCase()" role="dialog" aria-label="What the season does">
           <p class="eyebrow">{{ game.season.toUpperCase() }} · ROUND {{ game.round }}</p>
-          <ul><li v-for="line in seasonEffects" :key="line">{{ line }}</li></ul>
+          <ul><li v-for="line in seasonEffects" :key="line">{{ line }}</li><li v-if="councilIn">{{ councilText }}</li></ul>
           <button type="button" class="ghost-button" @click="seasonOpen = false">Got it</button>
         </div>
         <div v-if="warning" class="seat-alert">{{ warning }} · one seat away</div>
@@ -1439,10 +1447,13 @@ onBeforeUnmount(() => {
             @pointerup="onPointerUp" @pointercancel="onPointerUp" @wheel.prevent="onWheel" @click="onMapClick">
             <div ref="mapWorld" class="map-world" :class="{ gesturing, 'camera-move': cameraMoving }" :style="worldStyle">
               <img :src="MAP_IMAGE" alt="Map of Westeros and Essos" draggable="false" />
-              <img v-for="tile in hdTiles" :key="tile.key" class="hd-tile" :src="tile.src" :style="tile.style" alt="" draggable="false" decoding="async" />
+              <div class="hd-layer" aria-hidden="true">
+                <img v-for="tile in hdTiles" :key="tile.key" :src="tile.src" :style="tile.style" alt="" draggable="false" decoding="async" />
+              </div>
               <div v-if="game.snowLine > 15.5" class="snow-veil" :style="{ height: pct(game.snowLine) }" aria-hidden="true"></div>
               <div v-if="game.snowLine > 15.5" class="snow-edge" :style="{ top: pct(game.snowLine) }" aria-hidden="true"></div>
-              <svg v-if="board" class="roads" viewBox="0 0 100 100" aria-hidden="true">
+              <svg v-if="board" class="roads" viewBox="0 0 100 100" aria-hidden="true"
+                :style="{ '--thin': Math.min(1, 4 / mapZoom) }">
                 <path v-for="link in board.links" :key="link.a+link.b+link.sea" :class="{ sea:link.sea }" :d="routeLine(link.a,link.b)" />
                 <template v-if="planning">
                   <g v-for="p in exits" :key="p.name" :class="{ chosen:route===p }" :opacity="route && route!==p ? .18 : 1">
@@ -1583,6 +1594,7 @@ onBeforeUnmount(() => {
               <ol class="steps">
                 <li v-for="item in steps" :key="item.id" :class="{ done: item.done, now: step === item.id }">{{ item.label }}</li>
               </ol>
+              <p v-if="councilIn && councilIn <= 3 && !over" class="council-note">{{ councilText }} Closest to the goal wins.</p>
               <p class="step-hint">{{ stepHint }}</p>
               <div v-if="board && canMove" class="orders">
                 <div v-if="!route" class="stops">
@@ -1593,7 +1605,7 @@ onBeforeUnmount(() => {
                 </div>
                 <template v-else>
                   <small v-if="route.castle">{{ houseName(route.castle.owner) }} · {{ plural(route.castle.units,'guard') }} {{ route.castle.great ? '· Great seat' : '' }}</small>
-                  <div class="stops">
+                  <div class="stops confirm">
                     <button type="button" @click="routeName=''">Back</button>
                     <button type="button" class="commit-route" :disabled="busy" @click="act('move',{x:route.x,y:route.y})">{{ modeLabel[route.mode] || 'March' }} to {{ route.name }}</button>
                   </div>
@@ -1774,7 +1786,7 @@ h1, h2 { font-family: 'Cinzel', 'Barlow Condensed', serif; font-weight: 600; col
 
 /* welcome */
 .welcome { flex: 1; min-height: 0; display: grid; place-items: safe center; padding: 22px 16px; overflow-y: auto;
-  background: linear-gradient(#0f0e11bb, #0f0e11e6), url("/map-assets/westeros/map.webp?v=2") center / cover; }
+  background: linear-gradient(#0f0e11bb, #0f0e11e6), url("/map-assets/westeros/map.webp?v=3") center / cover; }
 .welcome-card { width: min(100%, 520px); padding: 30px clamp(20px, 6vw, 64px) 24px; border: 1px solid #8c6b33; border-radius: 16px; background: #17151ae8; box-shadow: 0 24px 70px #000a; text-align: center; }
 .welcome-card h1 { margin: 6px 0; font-size: 34px; }
 .crown { width: 46px; fill: var(--gold); }
@@ -1794,7 +1806,7 @@ h1, h2 { font-family: 'Cinzel', 'Barlow Condensed', serif; font-weight: 600; col
 
 /* lobby */
 .lobby { flex: 1; min-height: 0; overflow-y: auto; padding: 20px clamp(14px, 4vw, 48px) 28px; text-align: center;
-  background: linear-gradient(#0f0e11c4, #0f0e11ee), url("/map-assets/westeros/map.webp?v=2") center / cover; }
+  background: linear-gradient(#0f0e11c4, #0f0e11ee), url("/map-assets/westeros/map.webp?v=3") center / cover; }
 .lobby-head h1 { margin: 6px 0; font-size: 30px; }
 .lobby-head h1.code { font: 700 46px 'Barlow Condensed', sans-serif; letter-spacing: 10px; color: #f6dea0; }
 .house-grid { max-width: 980px; margin: 18px auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
@@ -1856,7 +1868,10 @@ button.chip.season:hover { border-color: #8a7b5c; }
 .sound-button { min-width: 38px; padding-inline: 8px; }
 .sound-button[aria-pressed="false"] { opacity: .65; }
 .map-world > img { display: block; width: 100%; height: 100%; pointer-events: none; user-select: none; }
-.map-world > img.hd-tile { position: absolute; max-width: none; }
+/* Browsers snap images to whole pixels before the map's zoom is applied, which opens hairline gaps between
+   tiles. Laying them out 16 times larger and shrinking the layer keeps the snapping too small to see. */
+.hd-layer { position: absolute; top: 0; left: 0; width: 1600%; height: 1600%; transform: scale(.0625); transform-origin: 0 0; pointer-events: none; }
+.hd-layer img { position: absolute; display: block; max-width: none; user-select: none; }
 .snow-veil { position: absolute; left: 0; right: 0; top: 0; pointer-events: none;
   background: linear-gradient(to bottom, #f4fbff80, #e8f6ff60 85%, #e8f6ff10); mix-blend-mode: screen; }
 /* The snow line: a 2-px strip that shrinks as the map zooms in, so it stays 2 px on screen. */
@@ -2092,7 +2107,7 @@ h1, h2 { font-family: var(--cine-title); font-weight: 700; letter-spacing: 1.2px
 .join-form input:focus, .host-card input:focus, .claim-fields input:focus, .claim-fields select:focus { outline: none; border-color: var(--cine-gold); box-shadow: 0 0 0 3px rgba(217,178,106,.14); }
 .join-form input { font-family: var(--cine-title); }
 .welcome { background: radial-gradient(60% 55% at 50% 45%, rgba(11,10,13,.3), rgba(6,5,8,.93) 75%),
-  linear-gradient(180deg, rgba(6,5,8,.5), rgba(6,5,8,.2) 40%, rgba(40,6,6,.55) 100%), url("/map-assets/westeros/map.webp?v=2") center / cover; }
+  linear-gradient(180deg, rgba(6,5,8,.5), rgba(6,5,8,.2) 40%, rgba(40,6,6,.55) 100%), url("/map-assets/westeros/map.webp?v=3") center / cover; }
 .welcome-card, .claim-card { position: relative; border: 1px solid var(--cine-line-strong); border-radius: 4px;
   background: linear-gradient(180deg, rgba(22,15,17,.93), rgba(10,9,12,.96)); box-shadow: 0 30px 90px rgba(0,0,0,.75), inset 0 0 60px rgba(179,52,43,.06);
   animation: cine-rise .6s ease-out both; }
@@ -2102,7 +2117,7 @@ h1, h2 { font-family: var(--cine-title); font-weight: 700; letter-spacing: 1.2px
   filter: drop-shadow(0 2px 14px rgba(217,178,106,.25)); }
 .crown { fill: var(--cine-gold-hi); filter: drop-shadow(0 0 14px rgba(244,220,156,.45)); }
 .saved-button, .forget { border-color: var(--cine-line); background: rgba(20,17,22,.85); }
-.lobby { background: radial-gradient(70% 60% at 50% 30%, rgba(11,10,13,.55), rgba(6,5,8,.95) 80%), url("/map-assets/westeros/map.webp?v=2") center / cover; }
+.lobby { background: radial-gradient(70% 60% at 50% 30%, rgba(11,10,13,.55), rgba(6,5,8,.95) 80%), url("/map-assets/westeros/map.webp?v=3") center / cover; }
 .lobby-head h1.code { font: 700 50px var(--cine-title); letter-spacing: 12px; color: var(--cine-gold-hi); text-shadow: 0 0 26px var(--cine-glow); }
 .house-tile { border: 1px solid var(--cine-line); border-top: 3px solid var(--house); border-radius: 4px;
   background: linear-gradient(180deg, color-mix(in srgb, var(--house) 14%, #121015), #0c0b0e); box-shadow: var(--cine-inset), 0 10px 24px rgba(0,0,0,.4);
@@ -2196,21 +2211,25 @@ h1, h2 { font-family: var(--cine-title); font-weight: 700; letter-spacing: 1.2px
 @media (max-width: 860px) {
   .chat-mode { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-.roads {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;fill:none;stroke:#ffe3a9aa;stroke-width:.18;filter:drop-shadow(0 1px 1px #120900)}
-.roads .sea {stroke:#94dbff;stroke-dasharray:.55 .4}
-.roads g {stroke:#fff19a;stroke-width:.32}
-.roads g path {stroke-dasharray:.7 .35}
-.roads .chosen {stroke:#fff;stroke-width:.52}
+.roads {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;fill:none;stroke:#ffe3a9aa;stroke-width:calc(.18px * var(--thin));filter:drop-shadow(0 1px 1px #120900)}
+.roads .sea {stroke:#94dbff;stroke-dasharray:calc(.55px * var(--thin)) calc(.4px * var(--thin))}
+.roads g {stroke:#fff19a;stroke-width:calc(.32px * var(--thin))}
+.roads g path {stroke-dasharray:calc(.7px * var(--thin)) calc(.35px * var(--thin))}
+.roads .chosen {stroke:#fff;stroke-width:calc(.52px * var(--thin))}
 @media (prefers-reduced-motion:no-preference) {
   .roads .chosen path {animation:trace 1.5s linear infinite}
-  @keyframes trace {to {stroke-dashoffset:-4.2}}
+  @keyframes trace {to {stroke-dashoffset:calc(-4.2px * var(--thin))}}
 }
 .waystone {position:absolute;translate:-50% -50%;color:#ffdf90;background:#1e1310;border-radius:50%;border:1px solid currentColor;z-index:4;cursor:pointer}
 .orders {display:grid;gap:5px;color:#ead1a1;margin:6px 0;min-width:0}
 .stops {display:flex;gap:5px;overflow-x:auto;padding-bottom:5px;scrollbar-color:#a4844f #181312}
-.orders button {flex:none;min-height:44px;border-radius:5px;border:1px solid #9b7847;background:#261e17;color:#ffdfa4;padding:6px 10px;cursor:pointer}
+.orders button {flex:none;min-height:44px;font-family:inherit;border-radius:5px;border:1px solid #9b7847;background:#261e17;color:#ffdfa4;padding:6px 10px;cursor:pointer}
 @media (min-width:900px) { .stops {flex-wrap:wrap} .stops button {flex:1 0 43%} }
 .orders button:hover,.orders .commit-route {background:#f4d094;color:#241910}
 .orders small {display:block;font:12px/1.4 system-ui}
 .orders .commit-route {flex:1}
+.council-note {margin:4px 0;padding:6px 10px;border-left:3px solid #e2b45f;background:#2a1f12;color:#f4dca4;font-size:13px;line-height:1.4}
+.stops.confirm {flex-wrap:nowrap}
+.stops.confirm button {flex:0 0 auto}
+.stops.confirm .commit-route {flex:1 1 0;font-weight:700}
 </style>

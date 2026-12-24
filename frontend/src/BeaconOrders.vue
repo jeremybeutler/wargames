@@ -12,7 +12,7 @@ watch(() => props.game.forced, () => { confirm.value=false })
 <template>
   <section class="signals" aria-label="Fires of Middle-earth">
     <template v-if="confirm">
-      <p>Reveal your position through round {{ game.round }}. Gain 5 movement now, lose 3 next turn. You cannot wear the Ring.</p>
+      <p>Reveal your position through round {{ game.round }}. Gain 5 movement now, lose 3 next turn. No attack{{ party.id === 'frodo' ? ' or wearing the Ring' : '' }} this turn.</p>
       <div><button type="button" :disabled="busy" @click="$emit('order','force-march',{})">Break cover</button>
       <button type="button" @click="confirm=false">Cancel</button></div>
     </template>
@@ -21,13 +21,13 @@ watch(() => props.game.forced, () => { confirm.value=false })
       <p v-else-if="open.length">Race to a beacon for troops or {{ free ? 'relief from the Eye' : 'a heavier Ring' }}.</p>
       <div v-if="here">
         <button type="button" :disabled="busy" @click="$emit('order','beacon',{name:here.name,reward:'rally'})">Rally +2 units</button>
-        <button type="button" :disabled="busy || !effect" @click="$emit('order','beacon',{name:here.name,reward:'burden'})">Burden {{ effect>0?'+':'' }}{{ effect }}</button>
+        <button v-if="effect" type="button" :disabled="busy" @click="$emit('order','beacon',{name:here.name,reward:'burden'})">Burden {{ effect>0?'+':'' }}{{ effect }}</button>
       </div>
       <div v-if="canMove">
         <button v-if="!game.forced && !party.ringWorn" type="button" class="pace" :disabled="busy" @click="confirm=true">Forced march</button>
         <button v-for="site in open.filter(s=>s!==here)" :key="site.name" type="button" :disabled="busy" @click="$emit('target',site)">{{ site.name }}</button>
       </div>
-      <p v-if="game.forced">In sight · −3 movement next turn</p>
+      <p v-if="game.forced">In sight · No attack this turn · −3 movement next turn</p>
     </template>
   </section>
 </template>
@@ -35,7 +35,7 @@ watch(() => props.game.forced, () => { confirm.value=false })
 .signals {display:grid;gap:4px;min-width:0;padding:6px 0;border-block:1px solid #ac7b4266;color:#ffda96}
 p {font:12px/1.35 system-ui;margin:0}
 div {display:flex;gap:4px;flex-wrap:wrap}
-button {background:#34231a;color:#ffdda8;border:1px solid #966236;padding:6px 8px;min-height:38px;border-radius:5px;font:600 13px Georgia;cursor:pointer}
+button {background:#34231a;color:#ffdda8;border:1px solid #966236;padding:6px 8px;min-height:38px;border-radius:5px;font:600 13px var(--cine-body, system-ui);cursor:pointer}
 button:hover {background:#643c22}
 button:disabled {opacity:.5}
 .pace {color:#c6ece4;border-color:#466c65;background:#152726}
