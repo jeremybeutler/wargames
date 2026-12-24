@@ -1653,7 +1653,7 @@ onBeforeUnmount(() => {
 .thrones-app {
   --ink: #ece6d8; --muted: #a69f90; --panel: #17161a; --panel-2: #1f1d22; --line: #3a3530;
   --gold: #d8b35f; --crimson: #8e2a25; --ice: #9fd6ea;
-  height: 100dvh; min-height: 540px; display: flex; flex-direction: column; overflow: hidden;
+  height: 100dvh; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
   color: var(--ink); background: #0f0e11; font: 13px 'DM Sans', sans-serif;
 }
 .thrones-app * { box-sizing: border-box; }
@@ -1945,7 +1945,7 @@ button.chip.season:hover { border-color: #8a7b5c; }
 .sheet header button { border: 0; background: none; color: var(--muted); font-size: 24px; cursor: pointer; }
 .sheet h3 { margin: 16px 0 6px; color: var(--gold); font: 700 11px 'DM Sans', sans-serif; letter-spacing: 1.4px; text-transform: uppercase; }
 .sheet ul { margin: 0; padding-left: 18px; color: #d8ceb6; font-size: 12px; line-height: 1.6; }
-.guide { width: min(100%, 420px); display: grid; justify-items: center; gap: 8px; padding: 26px 24px 18px; border: 1px solid #8c6b33; border-radius: 16px; background: #17151a; text-align: center; box-shadow: 0 30px 80px #000; }
+.guide { max-height: calc(100dvh - 32px); overflow-y: auto; width: min(100%, 420px); display: grid; justify-items: center; gap: 8px; padding: 26px 24px 18px; border: 1px solid #8c6b33; border-radius: 16px; background: #17151a; text-align: center; box-shadow: 0 30px 80px #000; }
 .guide-art { width: 84px; height: 84px; display: grid; place-items: center; border-radius: 50%; background: radial-gradient(circle, #3b2a16, #17151a 70%); box-shadow: 0 0 0 2px #8c6b33, 0 0 30px #d8b35f44; }
 .guide-art svg { width: 46px; height: 46px; fill: none; stroke: #f2d58b; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .guide-art.castle svg { fill: #f2d58b; stroke: none; }
@@ -2061,7 +2061,11 @@ h1, h2 { font-family: var(--cine-title); font-weight: 700; letter-spacing: 1.2px
 @media (max-width: 760px) {
   .topbar { min-height: 44px; gap: 10px; padding: 0 12px; }
   .topbar-title, .brand small, .exit-button { display: none; }
-  .brand strong { font-size: 12px; white-space: nowrap; }
+  .brand strong { font-size: 12px; letter-spacing: 1px; white-space: nowrap; }
+  .brand { min-width: 0; overflow: hidden; }
+  .topbar-actions { gap: 6px; }
+  .member { flex-wrap: wrap; }
+  .member-name { flex-basis: 110px; }
   .brand-mark { width: 30px; height: 30px; }
   .statusbar { flex-wrap: wrap; gap: 6px 8px; padding: 6px 10px; }
   .goal { order: 5; flex: 1 1 100%; }

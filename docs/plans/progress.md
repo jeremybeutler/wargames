@@ -14,3 +14,7 @@ Local master passed 143 Maven tests and the Vite build. Played into four fresh c
 ## Phase 3
 
 156 tests and Vite passed. Both games and sizes in Chrome exercised pause/resume, recovery, leave, return and concurrent claims (200/409, prior cookie and recovery both 403). Observed one-minute timeouts advancing both games. JVM tests cover prior deadlines and pending trouble. Defaults 3 minutes, old games off, hard stand-in after 3 misses, stop for trouble, restart after 30 seconds late or JVM restart. Joining on. Real host sleep not verified.
+
+## Phase 4
+
+156 tests and build passed. Chrome 360×440 reproduction: scroll to the bottom of picker, lobby or Houses. Bottom at 540px, tutorial 514px tall and rules unreachable. After fix bottom 440, tutorial scrolls within 408 and opens rules. Checked both games at 1280×812, 375×812, 360×640 and 360×440 including chat focus (final4 screenshots). Ring fit already. No physical keyboards, iPhone or Android. Did not force battle/victory overlays.
