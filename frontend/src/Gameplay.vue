@@ -1,4 +1,6 @@
 <script setup>
+import CampaignChoice from './CampaignChoice.vue'
+import BeaconOrders from './BeaconOrders.vue'
 import SeatMenu from './SeatMenu.vue'
 import { usePolling, shortfall } from './poll'
 const seatMenu = ref(null)
@@ -81,6 +83,16 @@ const code = ref('')
 const playerName = ref('')
 const hostName = ref('')
 const mapWidthMiles = ref(1200)
+const revised = ref(false)
+function aimBeacon(site) {
+  if (!canMove.value || ownTrouble.value || isSubmitting.value || site.owner) return
+  startMove()
+  destination.value = {x:site.x,y:site.y}
+  updateMovementPreview(destination.value)
+}
+function issueOrder(path,data) {
+  submitAction(path,{characterId:ownParty.value.id,...data})
+}
 const playerCount = ref(6)
 // Table talk for the game, chosen by the host: off, text, voice or both.
 const chatMode = ref('text')
@@ -415,7 +427,7 @@ function burdenPipClass(n) {
 }
 const isRingBearer = computed(() =>
   Boolean(ownParty.value?.id === 'frodo' && ownParty.value.alive && game.value?.ringHolder === 'frodo'))
-const canWearRing = computed(() =>
+const canWearRing = computed(() => !game.value?.forced &&
   isRingBearer.value && isMyTurn.value && !ownParty.value.trouble && !ownParty.value.ringWorn && !ownParty.value.attacked
     && (game.value.corruption ?? 0) < (game.value.burdenMax ?? 12))
 const onFriendlyStronghold = computed(() => {
@@ -760,7 +772,7 @@ async function hostGame() {
   try {
     const response = await apiRequest('/api/games', {
       method: 'POST',
-      body: JSON.stringify({ playerName: hostName.value, mapWidthMiles: mapWidthMiles.value, players: playerCount.value, chatMode: chatMode.value }),
+      body: JSON.stringify({ playerName: hostName.value, signals: revised.value, mapWidthMiles: mapWidthMiles.value, players: playerCount.value, chatMode: chatMode.value }),
     })
     saveGame(response)
   } catch (requestError) {
@@ -947,7 +959,7 @@ watch(movementPreview, preview => { if (!preview) moveWays.value = [] })
 function wayNote(way) {
   if (way.remaining < -0.0001) return 'Too far this turn'
   const points = `${way.movementPoints.toFixed(1)} pts`
-  if (way.way === 'wilds') return points
+  if (way.way === 'wilds') return points + (way.complete ? '' : shortfall(game.value,way))
   return `${points}${way.complete ? '' : shortfall(game.value,way)} · seen by all · 1 in 6 risk`
 }
 
@@ -2032,6 +2044,11 @@ onBeforeUnmount(() => {
           <li>Turn order is shuffled once at the start and repeats every round.</li>
           <li>On your turn you may move once and attack once, in that order. You can't move after attacking. Then end your turn.</li>
         </ul>
+        <template v-if="game?.rulesVersion >= 2">
+          <h3>Fires of Middle-earth</h3>
+          <p>The first party to light each beacon reveals its position and ends its turn. Rally two units, or change the burden by three. The Free Peoples relieve it. Sauron increases it and can wake the Eye.</p>
+          <p>Aim beyond your range to march partway, then continue next turn. Before moving, a forced march gives five extra movement points at the cost of three next turn. You remain visible for the round and cannot wear the Ring.</p>
+        </template>
         <h3>Movement</h3>
         <ul>
           <li>Movement points reset each round (Hobbits 14, everyone else 12).</li>
@@ -2254,6 +2271,7 @@ onBeforeUnmount(() => {
         <p class="muted-copy">Map, roster, and starting positions</p>
         <label class="setup-label" for="host-name">HOST NAME</label>
         <input id="host-name" v-model="hostName" maxlength="30" placeholder="Your name" />
+        <CampaignChoice v-model="revised" title="Fires of Middle-earth" detail="Race to light three beacons. Break cover for a forced march or stay hidden." />
         <label class="setup-label" for="map-scale">MAP SCALE</label>
         <div class="scale-input">
           <input id="map-scale" v-model.number="mapWidthMiles" type="number" min="300" max="3000" step="50" />
@@ -2415,7 +2433,7 @@ onBeforeUnmount(() => {
         <button type="button" :disabled="isSubmitting" @click="addBot(null, 'hard')">Hard</button>
         <button v-if="aiBots" type="button" :disabled="isSubmitting" @click="addBot(null, 'ai')">AI</button>
       </div>
-      <p class="lobby-footnote">{{ seatCount }} parties · {{ teamUnits }} army units per team</p>
+      <p class="lobby-footnote">{{ seatCount }} parties · {{ teamUnits }} army units per team {{ game.rulesVersion >= 2 ? '· Fires of Middle-earth' : '' }}</p>
       <button v-if="isHost" class="gold-button start-campaign-button" type="button" :disabled="isSubmitting || !allSeatsTaken" @click="startCampaign">
         {{ isSubmitting ? 'Starting…' : '⚔　Start campaign' }}
       </button>
@@ -2475,6 +2493,15 @@ onBeforeUnmount(() => {
               <span v-for="place in visibleDetailPlaces" :key="`detail:${place.id}`" class="detail-place-label"
                 :class="{ landmark: place.tier >= 2 }"
                 :style="{ left: `${place.x}%`, top: `${place.y}%` }">{{ place.name }}</span>
+              <button v-for="site in game.beacons" :key="site.name" class="pyre" type="button"
+                :style="{left:site.x+'%',top:site.y+'%'}" :class="{lit:site.owner,dark:site.owner && site.owner!=='Free Peoples'}"
+                :title="site.name+' · '+(site.owner || 'Unlit beacon')" :aria-label="site.name+' · '+(site.owner || 'Unlit beacon')"
+                :disabled="!!site.owner || !canMove" @click.stop="aimBeacon(site)">
+                <svg viewBox="0 0 24 32" aria-hidden="true">
+                  <path d="M8 19h8l3 11H5zM3 16h18l-5 5H8z"/>
+                  <path class="fire" d="M12 16C2 15 8 7 8 7l2 4Q14 7 12 1Q22 11 16 15Z"/>
+                </svg>
+              </button>
               <svg v-if="mapWays.length" class="map-ways" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                 <g v-for="way in mapWays" :key="way.name" :class="`way-${way.kind}`">
                   <polyline class="way-edge" :points="svgPoints(way.points)" />
@@ -2484,7 +2511,7 @@ onBeforeUnmount(() => {
               <svg v-if="movementMode && moveWays.length" class="move-ways" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                 <g v-for="way in [...moveWays].sort((a, b) => (a.way === movementPreview?.way) - (b.way === movementPreview?.way))" :key="way.way"
                   :class="[`way-${way.way}`, { chosen: way.way === movementPreview?.way }]">
-                  <template v-if="way.way !== 'wilds' && !way.complete && way.wholePath && way.way === movementPreview?.way">
+                  <template v-if="!way.complete && way.wholePath && way.way === movementPreview?.way">
                     <polyline class="way-rest-edge" :points="svgPoints(way.wholePath)" />
                     <polyline class="way-rest" :points="svgPoints(way.wholePath)" />
                   </template>
@@ -2617,6 +2644,8 @@ onBeforeUnmount(() => {
                 <b>{{ way.name }}</b><span>{{ wayNote(way) }}</span>
               </button>
             </div>
+            <BeaconOrders v-if="game.beacons?.length && isMyTurn && !ownTrouble && !ownParty.attacked && !movementMode"
+              :game="game" :party="ownParty" :can-move="canMove" :busy="isSubmitting" @order="issueOrder" @target="aimBeacon" />
             <TroubleCard v-if="ownTrouble" :trouble="ownTrouble" :busy="isSubmitting" @answer="answerTrouble" />
             <div v-else-if="isMyTurn && !game.winner" class="dock-actions">
               <template v-if="movementMode">
@@ -2691,6 +2720,8 @@ onBeforeUnmount(() => {
             <p class="eyebrow">{{ ownParty.team }}</p>
             <h1>{{ ownParty.name }}</h1>
             <p class="active-party-label">{{ ownParty.army }} · {{ ownParty.units }}/{{ ownParty.initialUnits }} units</p>
+            <BeaconOrders v-if="game.beacons?.length && isMyTurn && !ownTrouble && !ownParty.attacked && !movementMode"
+              :game="game" :party="ownParty" :can-move="canMove" :busy="isSubmitting" @order="issueOrder" @target="aimBeacon" />
             <dl class="character-stats">
               <div><dt>POSITION</dt><dd>{{ positionLabel }}</dd></div>
               <div><dt>MOVEMENT</dt><dd>{{ ownParty.movementRemaining.toFixed(1) }} / {{ ownParty.movementMax }} points</dd></div>
@@ -3937,5 +3968,14 @@ onBeforeUnmount(() => {
   .player-bottom-nav button.selected { color: var(--cine-gold-hi); box-shadow: inset 0 2px var(--cine-gold); }
   .play-map-stage::after { box-shadow: inset 0 0 60px 14px rgba(4,3,5,.7); }
   .welcome-card h1 { letter-spacing: 2px; }
+}
+.pyre {position:absolute;z-index:4;transform:translate(-50%,-85%);width:32px;height:38px;cursor:pointer;border:none;padding:4px;background:none;color:#ffbd57;filter:drop-shadow(0 1px 2px black)}
+.pyre svg {display:block;width:100%;height:100%;fill:#311c12;stroke:currentColor;stroke-width:1.5}
+.pyre .fire {fill:currentColor;stroke:#ffefb4;transform-origin:50% 62%;filter:drop-shadow(0 0 4px currentColor)}
+.pyre.lit {pointer-events:none;color:#a6ffda}
+.pyre.dark {color:#ff5d38}
+@media(prefers-reduced-motion:no-preference){
+  .pyre:not(.lit) .fire {animation:flare 1.2s ease-in-out alternate infinite}
+  @keyframes flare {from {transform:scale(.85) rotate(-7deg)} to {transform:scale(1.12) rotate(6deg)}}
 }
 </style>

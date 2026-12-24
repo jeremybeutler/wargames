@@ -45,7 +45,11 @@ final class ThronesGame {
     boolean inlineAi = true;
     private final Map<Double, List<TerrainRegion>> snowCache = new HashMap<>();
 
+    static final int PRESS_COST = 2, DEAD_LIMIT = 8;
+    final WesterosRoutes routes;
+
     ThronesGame(ThronesMap map, Random random) {
+        routes = new WesterosRoutes(map);
         this.map = map;
         this.random = random;
         this.d6 = () -> random.nextInt(6) + 1;
@@ -164,6 +168,16 @@ final class ThronesGame {
         if (requestedX < 0 || requestedX > 100 || requestedY < 0 || requestedY > 100) {
             throw new RuleException("The destination must be on the map.");
         }
+        if (WesterosRoutes.enabled(room)) {
+            if (mover.moved || mover.attacked) throw new RuleException("You already marched or fought.");
+            var stop = routes.at(requestedX,requestedY);
+            String mode = stop == null ? null : routes.legal(this,room,mover).get(stop.name());
+            if (mode == null) throw new RuleException("Choose a highlighted destination.");
+            int wall = "fly".equals(mode) ? 0 : checkWall(room,mover,stop.x(),stop.y());
+            return new MovePlan(stop.x(),stop.y(),ThronesMap.distance(mover.x,mover.y,stop.x(),stop.y())
+                * room.mapWidthMiles / 100, mover.movementRemaining, mode, 0,
+                terrainAt(room,stop.x(),stop.y(),mover.id),List.of(),wall);
+        }
         double[] target = snap(room, mover, requestedX, requestedY);
         double x = target[0];
         double y = target[1];
@@ -213,7 +227,7 @@ final class ThronesGame {
      * The Wall can only be crossed by stepping onto it at a castle you (or an ally) hold, or once
      * the Dead have breached it. Returns the side the party comes from when it steps onto the Wall.
      */
-    private int checkWall(Room room, House mover, double x, double y) {
+    int checkWall(Room room, House mover, double x, double y) {
         int from = map.wallSide(mover.x, mover.y);
         int to = map.wallSide(x, y);
         if (to == 0) return from == 0 ? mover.wallFrom : from;
@@ -237,6 +251,7 @@ final class ThronesGame {
 
     /** The road or river march this army can make towards a spot this turn, or null if none helps. */
     TravelNetwork.Journey journey(Room room, House mover, double requestedX, double requestedY, TravelNetwork.Kind kind) {
+        if (WesterosRoutes.enabled(room)) return null;
         // The Dead keep to the snow, and dragons fly over everything.
         if (!mover.dragons.isEmpty() || ThronesRules.isDead(mover.id)) return null;
         double[] target = snap(room, mover, requestedX, requestedY);
@@ -282,7 +297,7 @@ final class ThronesGame {
 
     /** Moves by the wilds, or along a road or river ("road", "river"). */
     void move(Room room, House mover, double x, double y, String way) {
-        if (way == null || Travel.WILDS.equals(way)) {
+        if (WesterosRoutes.enabled(room) || way == null || Travel.WILDS.equals(way)) {
             move(room, mover, x, y);
             return;
         }
@@ -387,6 +402,10 @@ final class ThronesGame {
                 case "sail" -> "sailed";
                 default -> "marched";
             };
+            if (WesterosRoutes.enabled(room)) {
+                room.events.add(mover.leader + " " + verb + " to " + routes.at(mover.x,mover.y).name() + ".");
+                return;
+            }
             room.events.add(String.format(Locale.ROOT, "%s %s %.0f miles%s.", mover.leader, verb, plan.miles(),
                 castle == null ? "" : " to " + castle.name));
         }
@@ -445,6 +464,21 @@ final class ThronesGame {
         siege(room, attacker, castle, tactic);
     }
 
+    /** Spend a reserve to exploit a successful siege once, while the same army is still there. */
+    void press(Room room, House attacker) {
+        requireTurn(room,attacker);
+        Castle target = castleAt(room,attacker.x,attacker.y);
+        if (!WesterosRoutes.enabled(room) || attacker.pressed || attacker.attacksLeft > 0
+            || target == null || !target.id.equals(attacker.breach) || attacker.gold < PRESS_COST
+            || friendly(room,attacker.id,target.owner) || peaceful(room,attacker.id,target.owner)
+            || !enemiesAt(room,attacker).isEmpty()) throw new RuleException("No opening to press this siege.");
+        attacker.pressed = true;
+        attacker.breach = null;
+        attacker.gold -= PRESS_COST;
+        room.events.add(attacker.name + " spent " + PRESS_COST + " gold to press the siege.");
+        siege(room,attacker,target,Battle.Tactic.ASSAULT);
+    }
+
     private void requireTactic(Room room, House attacker, Battle.Tactic tactic, boolean againstWalls) {
         String refusal = tactic.refusal(againstWalls, flankSupport(room, attacker));
         if (refusal != null) throw new RuleException(refusal);
@@ -477,6 +511,7 @@ final class ThronesGame {
     }
 
     private static void spendAttack(House attacker) {
+        attacker.breach = null;
         attacker.attacksLeft -= 1;
         attacker.attacked = true;
     }
@@ -565,6 +600,8 @@ final class ThronesGame {
                     }
                 }
             } else {
+                if (WesterosRoutes.enabled(room) && !attacker.pressed && !ThronesRules.isDead(attacker.id)
+                    && !tactic.safeOnFail()) attacker.breach = castle.id;
                 int burned = attacker.dragons.isEmpty() ? 1 : 2;
                 castle.units = Math.max(0, castle.units - burned);
                 log.captured = false;
@@ -657,6 +694,7 @@ final class ThronesGame {
 
     private void armyOfTheDead(Room room, House winner) {
         if (winner != null && winner.alive && ThronesRules.isDead(winner.id)) {
+            if (WesterosRoutes.enabled(room) && winner.units >= DEAD_LIMIT) return;
             winner.units += 1;
             room.events.add("The fallen rise: the Army of the Dead grows to " + winner.units + ".");
         }
@@ -1165,6 +1203,8 @@ final class ThronesGame {
         house.fell = false;
         house.moved = false;
         house.attacked = false;
+        house.breach = null;
+        house.pressed = false;
         house.attacksLeft = 1;
         house.movementRemaining = Math.max(0, house.movementMax - house.weary);
         house.weary = 0;
@@ -1229,6 +1269,9 @@ final class ThronesGame {
         }
         if (room.round >= ThronesRules.DRAGON_HATCH_ROUND) hatchDragons(room);
         if (room.round >= 2) drawFate(room);
+        if (WesterosRoutes.enabled(room)) {
+            for (House h : room.houses) if (ThronesRules.isDead(h.id)) h.units = Math.min(DEAD_LIMIT,h.units);
+        }
         for (House house : room.houses) {
             if (house.alive && !house.onWay && house.visibleUntilRound < room.round) house.hidden = concealedIn(house.terrain);
         }

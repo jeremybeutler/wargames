@@ -150,6 +150,8 @@ final class ThronesBot {
         double chance = odds(castle);
         if (chance < threshold() && !(castle.units == 0 && chance > 0.3)) return false;
         act(() -> game.attack(room, bot, castle.id));
+        if (myTurn() && bot.breach != null && bot.gold >= ThronesGame.PRESS_COST && odds(castle) >= threshold())
+            tryAct(() -> game.press(room,bot));
         return true;
     }
 
@@ -178,7 +180,7 @@ final class ThronesBot {
             }
         }
         List<Goal> goals = new ArrayList<>();
-        boolean canCrossWater = !bot.dragons.isEmpty() || "greyjoy".equals(bot.id);
+        boolean canCrossWater = WesterosRoutes.enabled(room) || !bot.dragons.isEmpty() || "greyjoy".equals(bot.id);
         for (Castle castle : room.castles) {
             if (castle.owner.equals(bot.id) || (game.allied(room, bot.id, castle.owner) || game.peaceful(room, bot.id, castle.owner))) continue;
             if (!canCrossWater && map.waterFraction(bot.x, bot.y, castle.x, castle.y) > 0) continue;
@@ -221,6 +223,11 @@ final class ThronesBot {
     /** Moves as far along the straight line to the target as this turn's movement allows. */
     private void march(double x, double y) {
         if (bot.moved || bot.attacked || ThronesMap.distance(bot.x, bot.y, x, y) < 0.3) return;
+        if (WesterosRoutes.enabled(room)) {
+            var step = game.routes.next(game,room,bot,x,y);
+            if (step != null) act(() -> game.move(room,bot,step.x(),step.y()));
+            return;
+        }
         MovePlan best = affordable(x, y);
         if (best == null) {
             double low = 0;

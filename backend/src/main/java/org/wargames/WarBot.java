@@ -84,7 +84,7 @@ final class WarBot {
 
     private void play() {
         try {
-            if (destroyRingIfReady()) return;
+            if (destroyRingIfReady() || lightBeacon()) return;
             useStandingAbility();
             if (restIfWeary()) return;
             wearRingIfThreatened();
@@ -99,7 +99,7 @@ final class WarBot {
                 if (goal != null && stillMyTurn() && !bot.moved) moveToward(goal[0], goal[1]);
             }
             if (!stillMyTurn()) return;
-            if (destroyRingIfReady()) return;
+            if (destroyRingIfReady() || lightBeacon()) return;
             if (stillMyTurn() && !bot.attacked) attackHereIfWorthIt();
         } catch (RuntimeException refused) {
             // A move or attack the rules refuse just ends the bot's turn; the game must never stall.
@@ -149,6 +149,7 @@ final class WarBot {
             }
             if (choice.wearRing() && canWearRing()) actions.wearRing(room, bot);
             if (mapDistance(bot.x, bot.y, option.x(), option.y()) >= 0.3) actions.move(room, bot, option.x(), option.y());
+            if (lightBeacon()) return;
             if (choice.attack() && stillMyTurn()) {
                 if (isRingBearer() && GameSessionController.atMountDoom(room, bot)) {
                     actions.destroyRing(room, bot);
@@ -186,6 +187,9 @@ final class WarBot {
         if (isRingBearer() && safe && room.corruption > 0) {
             options.add(new Option(true, bot.x, bot.y, "Rest here this whole turn: the Ring's burden drops from "
                 + room.corruption + " to " + Math.max(0, room.corruption - 2) + "."));
+        }
+        for (var site : GameSessionController.beacons(room)) {
+            if (site.owner() == null && !isRingBearer()) addMarch(options, "the beacon at " + site.name(),site.x(),site.y());
         }
         addMarch(options, "Mount Doom", room.mountDoomX, room.mountDoomY);
         for (Party party : room.parties) {
@@ -404,6 +408,16 @@ final class WarBot {
         return room.events.subList(Math.max(start, room.events.size() - 14), room.events.size());
     }
 
+    private boolean lightBeacon() {
+        if (!stillMyTurn() || isRingBearer()) return false;
+        var site = GameSessionController.available(room,bot);
+        if (site == null) return false;
+        boolean burden = FREE.equals(bot.team) ? room.corruption >= 4 : room.corruption >= 3 && room.corruption < 12;
+        GameSessionController.signal(room,bot,site.name(),burden ? "burden" : "rally");
+        finish();
+        return true;
+    }
+
     private void finish() {
         if (stillMyTurn()) actions.endTurn(room);
     }
@@ -553,6 +567,9 @@ final class WarBot {
         }
 
         List<Goal> goals = new ArrayList<>();
+        for (var site : GameSessionController.beacons(room)) {
+            if (site.owner() == null && !isRingBearer()) goals.add(new Goal(site.x(),site.y(),1.2));
+        }
         for (Party enemy : visibleEnemies()) {
             double odds = winOdds(Battle.dice(bot), bot.attackBoost, Battle.dice(enemy), defenseModifier(enemy));
             double value = 1;
@@ -660,7 +677,12 @@ final class WarBot {
     private void moveToward(double x, double y) {
         if (mapDistance(bot.x, bot.y, x, y) < 0.3) return;
         double reach = 1;
-        if (actions.cost(room, bot, x, y) > bot.movementRemaining + 0.0001) {
+        double cost = actions.cost(room,bot,x,y);
+        if (room.rulesVersion >= 2 && !isRingBearer() && !bot.forced && !bot.hidden
+                && cost > bot.movementRemaining && cost <= bot.movementRemaining + 5) {
+            GameSessionController.forceMarch(room,bot);
+        }
+        if (cost > bot.movementRemaining + 0.0001) {
             double low = 0;
             double high = 1;
             for (int step = 0; step < 16; step++) {

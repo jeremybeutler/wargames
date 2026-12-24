@@ -133,7 +133,7 @@ public class GameSessionController {
         Room room = new Room();
         room.code = code;
         room.status = "lobby";
-        room.rulesVersion = 1;
+        room.rulesVersion = request.signals() ? 2 : 1;
         room.clock.minutes = TurnClock.DEFAULT_MINUTES;
         String hostSecret = SeatSessions.newSecret();
         room.hostTokenHash = SeatSessions.hash(hostSecret);
@@ -449,11 +449,12 @@ public class GameSessionController {
         validateDestination(request.x(), request.y());
         double[] target = snap(room, mover, request.x(), request.y());
         List<TerrainRegion> regions = regions();
-        MovementPathCalculator.Result result = calculateMove(room, mover, target[0], target[1], regions);
+        double[] end = wildLeg(room,mover,target,regions);
+        MovementPathCalculator.Result result = calculateMove(room, mover, end[0], end[1], regions);
         List<WayOptionView> ways = new ArrayList<>();
-        ways.add(new WayOptionView(WILDS, "Wilds", target[0], target[1], result.miles(), result.movementPoints(),
-            mover.movementRemaining - result.movementPoints(), result.riverCrossings(), true,
-            segmentViews(result.segments()), List.of(new double[] {mover.x, mover.y}, target),
+        ways.add(new WayOptionView(WILDS, "Wilds", end[0], end[1], result.miles(), result.movementPoints(),
+            mover.movementRemaining - result.movementPoints(), result.riverCrossings(), Arrays.equals(end,target),
+            segmentViews(result.segments()), List.of(new double[] {mover.x, mover.y}, end),
             List.of(new double[] {mover.x, mover.y}, target)));
         for (TravelNetwork.Kind kind : TravelNetwork.Kind.values()) {
             TravelNetwork.Journey journey = journey(room, mover, target, kind, regions);
@@ -464,6 +465,25 @@ public class GameSessionController {
         return new MovementPreviewView(target[0], target[1], result.miles(), result.movementPoints(),
             mover.movementRemaining - result.movementPoints(), result.riverCrossings(),
             result.destinationTerrain(), segmentViews(result.segments()), ways);
+    }
+
+    // Only the party's movement budget and terrain determine where the march stops.
+    // Never snap an intermediate point toward another party.
+    static double[] wildLeg(Room room, Party mover, double[] target, List<TerrainRegion> regions) {
+        if (room.rulesVersion < 2 || calculateMove(room,mover,target[0],target[1],regions).movementPoints()
+            <= mover.movementRemaining + 0.0001) return target;
+        double lo = 0, hi = 1;
+        double[] end = {mover.x,mover.y};
+        for (int i = 0; i < 14; i++) {
+            double t = (lo + hi) / 2;
+            double x = mover.x + t * (target[0]-mover.x);
+            double y = mover.y + t * (target[1]-mover.y);
+            if (calculateMove(room,mover,x,y,regions).movementPoints() <= mover.movementRemaining) {
+                end = new double[]{x,y};
+                lo = t;
+            } else hi = t;
+        }
+        return end;
     }
 
     private static List<MovementSegmentView> segmentViews(List<MovementPathCalculator.Segment> segments) {
@@ -504,16 +524,18 @@ public class GameSessionController {
             takeWay(room, mover, journey, (px, py) -> terrainAt(room, px, py, regions), GameSessionController::rollDie);
             return;
         }
-        MovementPathCalculator.Result movement = calculateMove(room, mover, target[0], target[1], regions);
+        double[] end = wildLeg(room,mover,target,regions);
+        MovementPathCalculator.Result movement = calculateMove(room, mover, end[0], end[1], regions);
         if (movement.movementPoints() > mover.movementRemaining + 0.0001) {
             throw conflict(String.format(Locale.ROOT,
                 "That move costs %.1f movement points; only %.1f remain.",
                 movement.movementPoints(), mover.movementRemaining));
         }
-        mover.x = target[0];
-        mover.y = target[1];
+        mover.x = end[0];
+        mover.y = end[1];
         mover.march = null;
         room.access.stops.remove(mover.id);
+        if (!Arrays.equals(end,target)) room.access.stops.put(mover.id,new GameAccess.Stop(target[0],target[1],false));
         mover.onWay = false;
         mover.moved = true;
         mover.movementRemaining = Math.max(0, mover.movementRemaining - movement.movementPoints());
@@ -575,7 +597,7 @@ public class GameSessionController {
                 case RoadTroubles.DIE -> party.shaken = true;
                 case RoadTroubles.UNIT -> party.units = Math.max(1, party.units - 1);
                 case RoadTroubles.BURDEN -> addBurden(room, 1);
-                default -> party.weary = RoadTroubles.WEARY_POINTS;
+                default -> party.weary += RoadTroubles.WEARY_POINTS;
             }
         }
         if (!party.hidden) {
@@ -742,6 +764,7 @@ public class GameSessionController {
 
     /** Whether a party ends up hidden on this terrain: the Ring and the Eye overrule the land for the Ring-bearer. */
     static boolean concealed(Room room, Party party, String terrain) {
+        if (party.forced) return false;
         if (isRingBearer(room, party)) {
             if (room.corruption >= BURDEN_MAX) return false;
             if (party.ringWorn) return true;
@@ -753,6 +776,7 @@ public class GameSessionController {
     /** Putting on the Ring hides the Ring-bearer until the round ends, at a cost to the burden. */
     static void applyWearRing(Room room, Party party) {
         if (!isRingBearer(room, party)) throw conflict("Only the Ring-bearer can put on the Ring.");
+        if (party.forced) throw conflict("You broke cover to march.");
         if (party.ringWorn) throw conflict(party.name + " already wears the Ring this round.");
         if (room.corruption >= BURDEN_MAX) throw conflict("The Eye has found " + party.name + "; the Ring can't hide him now.");
         if (party.attacked) throw conflict("Put on the Ring before attacking.");
@@ -1242,6 +1266,69 @@ public class GameSessionController {
             + (dice.size() > 1 ? " (" + total + ")" : "");
     }
 
+    record Beacon(String name, double x, double y, String owner) {}
+    record SignalRequest(String characterId, String name, String reward) {}
+
+    static List<Beacon> beacons(Room room) {
+        if (room.rulesVersion < 2) return List.of();
+        return room.landmarks.stream()
+            .filter(p -> "Weathertop".equals(p.name) || "Amon Hen".equals(p.name) || "Black Gate".equals(p.name))
+            .map(p -> new Beacon(p.name,p.x,p.y,room.signals.get(p.name))).toList();
+    }
+
+    static Beacon available(Room room, Party party) {
+        if (party.attacked || party.trouble != null || !party.alive) return null;
+        return beacons(room).stream().filter(b -> b.owner == null && sameLocation(party.x,party.y,b.x,b.y))
+            .findFirst().orElse(null);
+    }
+
+    static void signal(Room room, Party party, String name, String reward) {
+        Beacon site = available(room,party);
+        if (site == null || !site.name.equals(name)) throw conflict("No unlit beacon here.");
+        boolean rally = "rally".equals(reward);
+        if (!rally && !"burden".equals(reward)) throw badRequest("Choose troops or burden.");
+        room.signals.put(name,party.team);
+        party.ringWorn = false;
+        reveal(room,party);
+        int before = room.corruption;
+        if (rally) party.units += 2;
+        else addBurden(room,"Free Peoples".equals(party.team) ? -3 : 3);
+        room.events.add(party.name + " lit the beacon at " + name + (rally
+            ? " and rallied 2 units." : ". Ring burden " + before + " → " + room.corruption + "."));
+    }
+
+    @PostMapping("/{code}/beacon")
+    @Transactional
+    public GameView lightBeacon(@PathVariable String code, HttpServletRequest http, @RequestBody SignalRequest request) {
+        Room room = requireActiveGame(code);
+        String seat = authenticate(room,http);
+        Party party = activeParty(room,seat,request.characterId());
+        signal(room,party,request.name(),request.reward());
+        advanceTurn(room);
+        save(room);
+        return view(room,seat);
+    }
+
+    static void forceMarch(Room room, Party party) {
+        if (room.rulesVersion < 2 || party.forced || party.moved || party.attacked || party.ringWorn || party.trouble != null)
+            throw conflict("Choose a forced march before moving or wearing the Ring.");
+        party.forced = true;
+        party.movementRemaining += 5;
+        party.weary += 3;
+        reveal(room,party);
+        room.events.add(party.name + " broke cover for a forced march.");
+    }
+
+    @PostMapping("/{code}/force-march")
+    @Transactional
+    public GameView forceMarch(@PathVariable String code, HttpServletRequest http, @RequestBody CharacterRequest request) {
+        Room room = requireActiveGame(code);
+        String seat = authenticate(room,http);
+        forceMarch(room,activeParty(room,seat,request.characterId()));
+        save(room);
+        return view(room,seat);
+    }
+
     @PostMapping("/{code}/end-turn")
     @Transactional
     public GameView endTurn(@PathVariable String code, HttpServletRequest http,
@@ -1362,6 +1449,9 @@ public class GameSessionController {
             }
         }
         if (result != null) return result;
+        for (Beacon b : beacons(room)) {
+            if (b.owner == null && mapDistance(x,y,b.x,b.y) <= best) return new double[]{b.x,b.y};
+        }
         for (Party party : room.parties) {
             if (party == mover || !party.alive || (party.hidden && !party.team.equals(mover.team))) continue;
             double d = mapDistance(x, y, party.x, party.y);
@@ -1435,7 +1525,8 @@ public class GameSessionController {
     static void advanceIfNoActions(Room room) {
         if (room.winner != null) return;
         Party active = currentTurnParty(room);
-        if (active.trouble != null) return;
+        // Waiting for an order only on beacon tiles would give away a hidden party's destination.
+        if (active.trouble != null || (room.rulesVersion >= 2 && active.hidden) || available(room,active) != null) return;
         boolean canMove = !active.moved && !active.attacked && active.movementRemaining > 0.0001;
         boolean canAttack = !active.attacked && hasAttackTarget(room, active);
         boolean canDestroyRing = "frodo".equals(active.id) && "frodo".equals(room.ringHolder)
@@ -1470,6 +1561,7 @@ public class GameSessionController {
             party.attacked = false;
             party.movementRemaining = Math.max(0, party.movementMax - party.weary);
             party.weary = 0;
+            party.forced = false;
             party.trouble = null;
             party.ringWorn = false;
             party.charge = null;
@@ -1657,7 +1749,8 @@ public class GameSessionController {
             room.chronicle.stream().map(entry -> new ChronicleView(entry.round, entry.text,
                 "ai".equals(entry.source), entry.last)).toList(),
             HEROES, room.rulesVersion,
-            ownParty == null ? null : room.access.stops.get(ownParty.id), room.clock.view(seat));
+            ownParty == null ? null : room.access.stops.get(ownParty.id), room.clock.view(seat),
+            beacons(room), ownParty != null && ownParty.forced);
     }
 
     private static final List<HeroView> HEROES = Heroes.BY_LEADER.keySet().stream()
@@ -1857,7 +1950,7 @@ public class GameSessionController {
         return new ResponseStatusException(HttpStatus.CONFLICT, message);
     }
 
-    private record CreateGameRequest(String playerName, Double mapWidthMiles, Integer players, String chatMode) {}
+    private record CreateGameRequest(String playerName, Double mapWidthMiles, Integer players, String chatMode, boolean signals) {}
     private record JoinGameRequest(String playerName, String characterId, String representative) {}
     private record CharacterRequest(String characterId) {}
     /** {@code way} is "wilds", "road" or "river"; older pages leave it out and go through the wilds. */
@@ -1894,12 +1987,13 @@ public class GameSessionController {
                             String ownCharacterId, String hostName, String createdAt,
                             double mountDoomX, double mountDoomY, double mountDoomReach,
                             BattleLog lastBattle, String chatMode, int corruption, int burdenMax,
-                            EyeAlert eyeAlert, List<ChronicleView> chronicle, List<HeroView> heroes, int rulesVersion, GameAccess.Stop stop, TurnClock.View clock) {}
+                            EyeAlert eyeAlert, List<ChronicleView> chronicle, List<HeroView> heroes, int rulesVersion, GameAccess.Stop stop, TurnClock.View clock, List<Beacon> beacons, boolean forced) {}
 
     // ignoreUnknown keeps rooms saved with the retired ringInterceptionDefenderId field loadable.
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Room {
         public int rulesVersion;
+        public java.util.Map<String,String> signals = new java.util.HashMap<>();
         public TurnClock clock = new TurnClock();
         public GameAccess access = new GameAccess();
         public String code;
@@ -2065,6 +2159,7 @@ public class GameSessionController {
         public String charge;
         /** The Ring-bearer wears the Ring this round. */
         public boolean ringWorn;
+        public boolean forced;
         /** Took a road or river this turn, so everyone sees it until its next turn. */
         public boolean onWay;
         /** The last road or river march; null after a move through the wilds. */

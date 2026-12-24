@@ -70,7 +70,7 @@ public class ThronesGameController {
         // There is no round limit any more, and the server always plays the Dead.
         Room room = game.create(generateCode(), name, SeatSessions.hash(secret), miles, 0, true, Instant.now().toString());
         room.chatMode = ChatService.mode(request.chatMode());
-        room.rulesVersion = 2;
+        room.rulesVersion = request.linked() ? WesterosRoutes.VERSION : 2;
         room.clock.minutes = TurnClock.DEFAULT_MINUTES;
         save(room);
         SeatSessions.issue(http, response, API_PATH, room.code, SeatSessions.HOST_SEAT, secret);
@@ -444,6 +444,12 @@ public class ThronesGameController {
         return act(code, http, (room, house) -> game.endTurn(room, house));
     }
 
+    @PostMapping("/{code}/press")
+    @Transactional
+    public ThronesView press(@PathVariable String code, HttpServletRequest http) {
+        return act(code,http,game::press);
+    }
+
     @PostMapping("/{code}/recruit")
     @Transactional
     public ThronesView recruit(@PathVariable String code, @RequestBody CountRequest request, HttpServletRequest http) {
@@ -595,7 +601,7 @@ public class ThronesGameController {
             return new HouseView(house.id, house.name, house.seat, house.leader, house.heirs, house.heirIndex,
                 show ? house.units : null, show ? house.x : null, show ? house.y : null, house.gold, house.playerName,
                 house.claimed, house.ai, house.alive, house.hidden, show ? house.terrain : null,
-                show ? house.moved : null, show ? house.attacked : null, house.attacksLeft, house.movementRemaining,
+                show ? house.moved : null, show ? house.attacked : null, show ? house.attacksLeft : null, show ? house.movementRemaining : null,
                 house.movementMax, house.powerUsed, house.oathbreakerUntil, house.lockedUntil, house.dragons,
                 started ? game.income(room, house) : 0, castlesHeld(room, house.id),
                 ThronesRules.house(house.id).power(), house.recruitedThisTurn, house.screamers, house.bot,
@@ -622,7 +628,8 @@ public class ThronesGameController {
             own == null || !started ? 0 : game.recruitCost(room, own),
             map.places().stream().map(place -> new PlaceView(place.name(), place.kind(), place.x(), place.y(),
                 place.region())).toList(), room.chatMode == null ? ChatService.TEXT : room.chatMode, room.rulesVersion,
-            own == null ? null : room.access.stops.get(own.id), room.truces.stream().filter(p -> p.through() == 0 || p.through() >= room.round).toList(), room.clock.view(seat));
+            own == null ? null : room.access.stops.get(own.id), room.truces.stream().filter(p -> p.through() == 0 || p.through() >= room.round).toList(), room.clock.view(seat),
+            game.routes.board(game,room,own));
     }
 
     // ------------------------------------------------------------------ table talk (ChatService)
@@ -712,7 +719,7 @@ public class ThronesGameController {
     }
 
     record CreateRequest(String playerName, Double mapWidthMiles, Integer roundLimit, Boolean computerDead,
-                         String chatMode) {}
+                         String chatMode, boolean linked) {}
     record JoinRequest(String playerName, String houseId, String heir) {}
     record MoveRequest(double x, double y, String way) {}
     record TroubleRequest(boolean pressOn) {}
@@ -736,8 +743,8 @@ public class ThronesGameController {
                        List<WayView> ways) {}
     record HouseView(String id, String name, String seat, String leader, List<String> heirs, int heirIndex,
                      Integer units, Double x, Double y, int gold, String playerName, boolean claimed, boolean ai,
-                     boolean alive, boolean hidden, String terrain, Boolean moved, Boolean attacked, int attacksLeft,
-                     double movementRemaining, double movementMax, boolean powerUsed, int oathbreakerUntil, int lockedUntil,
+                     boolean alive, boolean hidden, String terrain, Boolean moved, Boolean attacked, Integer attacksLeft,
+                     Double movementRemaining, double movementMax, boolean powerUsed, int oathbreakerUntil, int lockedUntil,
                      List<String> dragons, int income, long castles, String power, int recruitedThisTurn,
                      boolean screamers, String bot, boolean dead, boolean forged, boolean sworn,
                      Travel.MarchView march, Travel.TroubleView trouble, boolean shaken, int weary) {}
@@ -752,6 +759,6 @@ public class ThronesGameController {
                        List<CoalitionView> coalitions, List<InviteView> invites, FateView fate, int totalCastles,
                        boolean wallBreached, boolean iceDragon, List<String> winners,
                        String winnerText, List<String> events, BattleLog lastBattle, List<double[]> wall,
-                       List<String> turnOrder, int recruitCost, List<PlaceView> places, String chatMode, int rulesVersion, GameAccess.Stop stop, List<ThronesState.Truce> truces, TurnClock.View clock) {}
+                       List<String> turnOrder, int recruitCost, List<PlaceView> places, String chatMode, int rulesVersion, GameAccess.Stop stop, List<ThronesState.Truce> truces, TurnClock.View clock, WesterosRoutes.Board board) {}
     record PlaceView(String name, String kind, double x, double y, String region) {}
 }

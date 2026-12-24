@@ -50,7 +50,7 @@ export function usePolling(refresh) {
 export function tripInfo(game, from, end) {
   const ratio = game.castles ? 1 : .5
   const distance = item => Math.hypot(end.x-item.x, (end.y-item.y)*ratio)
-  const name = [...(game.castles || game.objectives || []), ...(game.places || [])]
+  const name = [...(game.castles || game.objectives || []), ...(game.places || []), ...(game.beacons || [])]
     .find(item => distance(item) < .1)?.name || 'destination'
   return { name, miles: Math.ceil(distance(from)*game.mapWidthMiles/100) }
 }

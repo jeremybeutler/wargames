@@ -58,6 +58,76 @@ class ThronesGameTest {
         return room;
     }
 
+    @Test void linkedRoutesUseThePaintedBoardAndOnlyPublicInformation() {
+        Room r = modern();
+        House a = house(r,"stark");
+        assertNull(game.routes.board(game,r,a));
+        r.rulesVersion = 3;
+        var board = game.routes.board(game,r,a);
+        assertEquals("Winterfell",board.here());
+        assertTrue(game.routes.board(game,r,null).options().isEmpty());
+        for (var p : map.places()) {
+            if (!p.name().equals(board.here())) assertNotNull(game.routes.next(game,r,a,p.x(),p.y()),p.name());
+        }
+        var enemy = house(r,"lannister");
+        placeAt(enemy,"The Dreadfort");
+        enemy.hidden = true;
+        assertEquals(board,game.routes.board(game,r,a));
+        var controller = new ThronesGameController(null,new com.fasterxml.jackson.databind.ObjectMapper(),map,new BotScheduler(),
+            org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class),null);
+        var view = controller.view(r,a.id);
+        var rival = view.houses().stream().filter(h -> h.id().equals(enemy.id)).findFirst().orElseThrow();
+        assertNull(rival.x());
+        assertNull(rival.attacksLeft());
+        assertNull(rival.movementRemaining());
+        assertEquals(board,view.board());
+        assertThrows(RuleException.class,() -> game.move(r,a,2,3,"road"));
+        Castle far = castle(r,"Oldtown");
+        assertThrows(RuleException.class,() -> game.move(r,a,far.x,far.y));
+        Castle near = castle(r,"White Harbor");
+        game.move(r,a,near.x,near.y,"river");
+        assertEquals("White Harbor",game.routes.board(game,r,a).here());
+        assertTrue(a.moved);
+        assertThrows(RuleException.class,() -> game.move(r,a,near.x,near.y));
+    }
+
+    @Test void winterAndBotsRespectTheLinkedMap() {
+        Room r = modern();
+        r.rulesVersion = 3;
+        House a = house(r,"stark");
+        var exits = game.routes.legal(game,r,a);
+        Castle goal = castle(r,"Oldtown");
+        ThronesBot.marchTowards(game,map,r,a,new Random(1),goal.x,goal.y);
+        assertTrue(a.moved);
+        assertTrue(exits.containsKey(game.routes.at(a.x,a.y).name()));
+        r.round = r.winterRound;
+        for (String id : DEAD_ARMIES) house(r,id).units = 8;
+        game.startRound(r);
+        for (String id : DEAD_ARMIES) {
+            House h = house(r,id);
+            assertTrue(h.units <= 8);
+            assertFalse(game.routes.legal(game,r,h).containsValue("sail"));
+        }
+    }
+
+    @Test void siegeOpeningCanBeBoughtOnlyOnce() {
+        Room r = modern();
+        r.rulesVersion = 3;
+        House a = house(r,"stark");
+        a.gold = 2;
+        Castle c = castle(r,"Winterfell");
+        c.units = 1;
+        game.d6 = () -> 6;
+        assertThrows(RuleException.class,() -> game.press(r,a));
+        game.attack(r,a,c.id);
+        assertEquals(c.id,a.breach);
+        game.press(r,a);
+        assertEquals(0,a.gold);
+        assertEquals(a.id,c.owner);
+        a.gold = 3;
+        assertThrows(RuleException.class,() -> game.press(r,a));
+    }
+
     @Test void timeoutCompletesInterruptedMarchOnce() throws Exception {
         Room r = modern();
         House a = house(r,"stark");

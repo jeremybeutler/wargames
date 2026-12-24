@@ -10,6 +10,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { HOUSES, houseColor, houseInk, isDead, sigil, PLACE_KINDS_WITH_LABELS } from './houses.js'
 import TableTalk from '../TableTalk.vue'
 import TroubleCard from '../TroubleCard.vue'
+import CampaignChoice from '../CampaignChoice.vue'
 import TacticPicker from '../TacticPicker.vue'
 import { FLANK_REACH, TACTICS, usableTactic, withTactic } from '../tactics.js'
 import { fromHere, march, pickWay, svgPoints, wildTrack } from '../march.js'
@@ -214,7 +215,31 @@ const steps = computed(() => {
     { id: 'done', label: 'End turn', done: false },
   ]
 })
+const revised = ref(false)
+const linked = computed(() => game.value?.rulesVersion >= 3)
+const board = computed(() => game.value?.board)
+const placesByName = computed(() => new Map(game.value?.places?.map(p => [p.name,p])))
+const routeName = ref('')
+const planning = computed(() => board.value?.here && (canMove.value || (!isMyTurn.value && !over.value)))
+const exits = computed(() => (board.value?.options || []).map(option => ({
+  ...placesByName.value.get(option.name), ...option,
+  castle: castles.value.find(c => c.name === option.name),
+})).sort((a,b) => Number(!!b.castle?.great) - Number(!!a.castle?.great)))
+const route = computed(() => exits.value.find(p => p.name === routeName.value))
+const breach = computed(() => castles.value.find(c => c.id === board.value?.breach))
+watch(() => [game.value?.code,board.value?.here,own.value?.id].join('|'), () => { routeName.value = '' })
+function routeLine(a,b) {
+  const start = placesByName.value.get(a), end = placesByName.value.get(b)
+  return 'M' + start.x + ',' + start.y + 'L' + end.x + ',' + end.y
+}
+function pickRoute(x,y) {
+  const p = exits.value.find(stop => same(x,y,stop.x,stop.y))
+  routeName.value = p?.name || ''
+  return !!p
+}
 const stepHint = computed(() => {
+  if (board.value && canMove.value) return board.value.here + (exits.value.length ? ' · Choose a destination' : ' · Routes closed')
+  if (breach.value && !own.value.attacksLeft) return 'The walls are breached.'
   switch (step.value) {
     case 'fight': return 'An enemy is where you stand. Attack, or move on first if you still can.'
     case 'move': return canRecruit.value
@@ -307,7 +332,7 @@ const seasonOpen = ref(false)
 const seasonEffects = computed(() => {
   const g = game.value
   if (!g) return []
-  const snow = 'Snow slows armies: 8 miles a movement point instead of 15 on plains. House Stark and the Dead march through it at full speed.'
+  const snow = linked.value ? 'Snow cuts income in the North. Marches still take one turn.' : 'Snow slows armies: 8 miles a movement point instead of 15 on plains. House Stark and the Dead march through it at full speed.'
   if (g.season === 'Summer') return [
     `Winter comes in round ${g.winterRound} (a Fate card can bring it sooner). Autumn starts 3 rounds before.`,
     'The Dead wait beyond the Wall and cannot attack anyone yet.',
@@ -449,7 +474,7 @@ watch(() => game.value?.houses, list => {
     const before = travelPositions.value[id] || previous[id]
     const along = to.march?.round === game.value.round ? to.march.path : null
     if (!before && !along) continue
-    const path = along?.length > 1 ? fromHere(along, before) : before && wildTrack([before.x, before.y], [to.x, to.y], MAP_RATIO)
+    const path = along?.length > 1 ? fromHere(along, before) : before && (linked.value ? [[before.x,before.y],[to.x,to.y]] : wildTrack([before.x, before.y], [to.x, to.y], MAP_RATIO))
     if (!path) continue
     const route = march(path, { ratio: MAP_RATIO, mapMiles: game.value.mapWidthMiles })
     started.push({ id, path, march: route, start: now, duration: route.duration, color: houseColor(id),
@@ -657,11 +682,13 @@ function onMapClick(event) {
   const bounds = mapWorld.value.getBoundingClientRect()
   const x = Math.max(0, Math.min(100, ((event.clientX - bounds.left) / bounds.width) * 100))
   const y = Math.max(0, Math.min(100, ((event.clientY - bounds.top) / bounds.height) * 100))
+  if (board.value) return pickRoute(x,y)
   chooseDestination({ x, y })
 }
 function onMarkerClick(marker) {
   const here = own.value && same(marker.x, marker.y, own.value.x, own.value.y)
-  if (canMove.value && !here) {
+  if (planning.value && !here && pickRoute(marker.x,marker.y)) return
+  if (!board.value && canMove.value && !here) {
     selectedMarker.value = ''
     chooseDestination({ x: marker.x, y: marker.y })
     return
@@ -811,7 +838,7 @@ function hostGame() {
     seat.value = ''
     const created = await api(API, {
       method: 'POST',
-      body: JSON.stringify({ playerName: hostName.value, mapWidthMiles: mapWidthMiles.value, chatMode: chatMode.value }),
+      body: JSON.stringify({ playerName: hostName.value, linked: revised.value, mapWidthMiles: mapWidthMiles.value, chatMode: chatMode.value }),
     })
     remember(created)
     show(created)
@@ -1044,7 +1071,7 @@ const legacyGuide = [
     text: 'When Winter comes, three armies of the Dead march south to take the realm. Fight them side by side to be forged in winter: +1 on every die for the rest of the game.' },
 ]
 const GUIDE = computed(() => modern.value ? legacyGuide.map((card,i) =>
-  i===0 ? {...card,title:'Hold the great seats',text:goalText} : card.icon==='pact' ? {...card,text:pactText} : card) : legacyGuide)
+  linked.value && card.icon==='march' ? {...card,text:'Choose a shining route or a destination card. March one stop, fight there and recruit at your castles. Keep two gold to press a winning siege.'} : i===0 ? {...card,title:'Hold the great seats',text:goalText} : card.icon==='pact' ? {...card,text:pactText} : card) : legacyGuide)
 function openGuide() {
   guideStep.value = 0
   guideOpen.value = true
@@ -1172,6 +1199,12 @@ onBeforeUnmount(() => {
           <li>Move once, then fight once. You can't move after fighting. Raise troops (2 gold each, 2 a turn) in a castle you hold.</li>
           <li><b>Holdings grow:</b> every second turn you hold a castle, its garrison musters a levy (up to 5 at great seats and King's Landing, 4 at seats and cities, 3 elsewhere). Held three turns in a row, it pays 1 more gold. Losing it starts the count again.</li>
         </ul>
+        <template v-if="linked">
+          <h3>The Kingsroad</h3>
+          <p>March once to a connected location. Blue crossings close in storms. Greyjoy can sail between southern ports. Dragons reach up to two links away. Pass the Wall through a castle your side holds until it falls.</p>
+          <p>Win an assault against a garrison and spend 2 gold for one more assault once your attacks run out. Each army of the Dead can grow to 8 units.</p>
+        </template>
+        <template v-else>
         <h3>Movement</h3>
         <ul>
           <li>12 movement points a turn. Miles per point: plains 15, forest 10, desert 10, river 10 (+1 per crossing), snow 8, mountains 7.5, volcanic ground 6.</li>
@@ -1186,6 +1219,7 @@ onBeforeUnmount(() => {
           <li>Marching on one leaves your army in sight of everyone until your next turn. If your points run out, you stop partway.</li>
           <li><b>Trouble on the road:</b> each road or river march has a 1 in 6 chance of trouble partway, different for every leader. Press on and pay its price (3 fewer points next turn, 1 fewer die in your next battle, or 1 unit but never your last), or stop where you are at no cost.</li>
         </ul>
+        </template>
         <h3>Battle</h3>
         <ul>
           <li>Each side rolls a die per unit (a lone leader or empty walls roll one); dragons add 2 dice each. Higher total wins; ties go to the defender. The loser loses a unit.</li>
@@ -1288,9 +1322,12 @@ onBeforeUnmount(() => {
         <h1>Raise your banners</h1>
         <label for="host-name">YOUR NAME</label>
         <input id="host-name" v-model="hostName" maxlength="30" placeholder="Host name" />
+        <CampaignChoice v-model="revised" title="The Kingsroad" detail="March between named places in one turn. Spend gold to press a siege." />
+        <template v-if="!revised">
         <label for="map-miles">MAP WIDTH · {{ mapWidthMiles.toLocaleString() }} MILES</label>
         <input id="map-miles" v-model.number="mapWidthMiles" type="range" min="1000" max="6000" step="250" />
         <p class="hint">Wider maps spread the castles out and make journeys longer. 2,250 miles puts Winterfell four to five turns from King's Landing.</p>
+        </template>
         <label>TABLE TALK</label>
         <div class="chat-mode" role="radiogroup" aria-label="Table talk">
           <button v-for="option in CHAT_MODES" :key="option.id" type="button" role="radio" :aria-checked="chatMode === option.id"
@@ -1338,7 +1375,7 @@ onBeforeUnmount(() => {
       <div class="lobby-head">
         <p class="eyebrow">GAME CODE</p>
         <h1 class="code">{{ game.code }}</h1>
-        <p class="hint">Players open this app, choose <b>The Iron Throne</b>, and enter the code. {{ claimedCount }} of 7 houses claimed.</p>
+        <p class="hint">Players open this app, choose <b>The Iron Throne</b>, and enter the code. {{ claimedCount }} of 7 houses claimed. {{ linked ? 'The Kingsroad · One stop per march.' : '' }}</p>
         <button class="action-button inline" type="button" @click="copyLink">Copy join link</button>
       </div>
       <div class="house-grid">
@@ -1405,6 +1442,19 @@ onBeforeUnmount(() => {
               <img v-for="tile in hdTiles" :key="tile.key" class="hd-tile" :src="tile.src" :style="tile.style" alt="" draggable="false" decoding="async" />
               <div v-if="game.snowLine > 15.5" class="snow-veil" :style="{ height: pct(game.snowLine) }" aria-hidden="true"></div>
               <div v-if="game.snowLine > 15.5" class="snow-edge" :style="{ top: pct(game.snowLine) }" aria-hidden="true"></div>
+              <svg v-if="board" class="roads" viewBox="0 0 100 100" aria-hidden="true">
+                <path v-for="link in board.links" :key="link.a+link.b+link.sea" :class="{ sea:link.sea }" :d="routeLine(link.a,link.b)" />
+                <template v-if="planning">
+                  <g v-for="p in exits" :key="p.name" :class="{ chosen:route===p }" :opacity="route && route!==p ? .18 : 1">
+                    <path :d="routeLine(board.here,p.name)" />
+                    <circle :cx="p.x" :cy="p.y" r="1.9" />
+                  </g>
+                </template>
+              </svg>
+              <template v-if="planning">
+                <button v-for="p in exits.filter(e => !e.castle)" :key="p.name" type="button" class="waystone"
+                  :aria-label="p.name" :style="{left:pct(p.x),top:pct(p.y)}" @click.stop="routeName=p.name">◆</button>
+              </template>
               <svg v-if="moveWays.length && destination" class="move-ways" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                 <g v-for="way in [...moveWays].sort((a, b) => (a.way === chosenWay?.way) - (b.way === chosenWay?.way))" :key="way.way"
                   :class="[`way-${way.way}`, { chosen: way.way === chosenWay?.way }]">
@@ -1534,6 +1584,25 @@ onBeforeUnmount(() => {
                 <li v-for="item in steps" :key="item.id" :class="{ done: item.done, now: step === item.id }">{{ item.label }}</li>
               </ol>
               <p class="step-hint">{{ stepHint }}</p>
+              <div v-if="board && canMove" class="orders">
+                <div v-if="!route" class="stops">
+                  <button type="button" v-for="p in exits" :key="p.name" @click="routeName=p.name">
+                    <strong>{{ p.castle?.great ? '♛ ' : '' }}{{ p.name }}</strong>
+                    <small>{{ modeLabel[p.mode] || 'March' }} · {{ p.castle ? plural(p.castle.units,'guard') : 'Landmark' }}</small>
+                  </button>
+                </div>
+                <template v-else>
+                  <small v-if="route.castle">{{ houseName(route.castle.owner) }} · {{ plural(route.castle.units,'guard') }} {{ route.castle.great ? '· Great seat' : '' }}</small>
+                  <div class="stops">
+                    <button type="button" @click="routeName=''">Back</button>
+                    <button type="button" class="commit-route" :disabled="busy" @click="act('move',{x:route.x,y:route.y})">{{ modeLabel[route.mode] || 'March' }} to {{ route.name }}</button>
+                  </div>
+                </template>
+              </div>
+              <div v-if="breach && !own.attacksLeft" class="orders">
+                <small>{{ breach.name }} · {{ plural(breach.units,'guard') }} left. Risk one more assault this turn?</small>
+                <button type="button" class="commit-route" :disabled="busy || own.gold < board.pressCost" @click="act('press')">Press siege · {{ board.pressCost }} gold</button>
+              </div>
 
               <div v-if="destination && preview && !preview.error" class="move-box">
                 <div v-if="moveWays.length > 1" class="way-picker" role="group" aria-label="How to travel">
@@ -1573,7 +1642,16 @@ onBeforeUnmount(() => {
 
               <button class="end-turn" :class="step === 'done' ? 'gold-button' : 'action-button'" type="button" :disabled="busy" @click="act('end-turn')">End turn</button>
             </template>
-            <p v-else-if="!over" class="waiting">Waiting for {{ active?.leader }} of {{ active?.name }}.</p>
+            <template v-else-if="!over">
+              <p class="waiting">Waiting for {{ active?.leader }} of {{ active?.name }}.</p>
+              <div v-if="planning && exits.length" class="orders">
+                <small>Plan from {{ board.here }} · Confirm on your turn</small>
+                <div class="stops">
+                  <button type="button" v-for="p in exits" :key="p.name" :aria-pressed="route===p"
+                    :class="{ 'commit-route':route===p }" @click="routeName=route===p ? '' : p.name">{{ p.name }}</button>
+                </div>
+              </div>
+            </template>
 
             <div v-for="invite in incomingInvites" :key="`in-${invite.from}`" class="invite-card" :style="houseStyle(invite.from)">
               <p><b>{{ houseName(invite.from) }}</b> invites you to {{ invite.royal ? 'a Royal Wedding' : 'join forces' }}.</p>
@@ -2118,4 +2196,21 @@ h1, h2 { font-family: var(--cine-title); font-weight: 700; letter-spacing: 1.2px
 @media (max-width: 860px) {
   .chat-mode { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.roads {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;fill:none;stroke:#ffe3a9aa;stroke-width:.18;filter:drop-shadow(0 1px 1px #120900)}
+.roads .sea {stroke:#94dbff;stroke-dasharray:.55 .4}
+.roads g {stroke:#fff19a;stroke-width:.32}
+.roads g path {stroke-dasharray:.7 .35}
+.roads .chosen {stroke:#fff;stroke-width:.52}
+@media (prefers-reduced-motion:no-preference) {
+  .roads .chosen path {animation:trace 1.5s linear infinite}
+  @keyframes trace {to {stroke-dashoffset:-4.2}}
+}
+.waystone {position:absolute;translate:-50% -50%;color:#ffdf90;background:#1e1310;border-radius:50%;border:1px solid currentColor;z-index:4;cursor:pointer}
+.orders {display:grid;gap:5px;color:#ead1a1;margin:6px 0;min-width:0}
+.stops {display:flex;gap:5px;overflow-x:auto;padding-bottom:5px;scrollbar-color:#a4844f #181312}
+.orders button {flex:none;min-height:44px;border-radius:5px;border:1px solid #9b7847;background:#261e17;color:#ffdfa4;padding:6px 10px;cursor:pointer}
+@media (min-width:900px) { .stops {flex-wrap:wrap} .stops button {flex:1 0 43%} }
+.orders button:hover,.orders .commit-route {background:#f4d094;color:#241910}
+.orders small {display:block;font:12px/1.4 system-ui}
+.orders .commit-route {flex:1}
 </style>

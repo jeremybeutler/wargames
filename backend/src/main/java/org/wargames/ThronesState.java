@@ -87,6 +87,8 @@ final class ThronesState {
         public String terrain = "plains";
         public boolean moved;
         public boolean attacked;
+        public String breach;
+        public boolean pressed;
         public int attacksLeft = 1;
         public double movementMax = ThronesRules.MOVEMENT_POINTS;
         public double movementRemaining = ThronesRules.MOVEMENT_POINTS;
