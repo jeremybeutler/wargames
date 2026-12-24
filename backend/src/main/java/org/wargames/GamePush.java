@@ -97,7 +97,10 @@ class GamePush {
         if (state.over && !access.announced) {
             access.announced = true;
             access.subscriptions.keySet().forEach(id -> access.alert(id,"over"));
-        } else if (changed && !state.over) access.alert(clock.active,"turn");
+        } else if (changed && !state.over) {
+            access.alert(clock.active,"turn");
+            clock.team.forEach(id -> access.alert(id,"turn"));
+        }
         boolean warning = !state.over && clock.deadline > 0 && clock.deadline != access.warnAt
             && access.subscriptions.containsKey(clock.active);
         access.warnAt = access.subscriptions.containsKey(clock.active) ? clock.deadline : 0;
@@ -126,7 +129,7 @@ class GamePush {
             long now = System.currentTimeMillis();
             if (now - visible.getOrDefault(code+seat,0L) < 5500) return;
             if (Set.of("turn","minute").contains(alert.type) && (fresh.clock.paused
-                || !seat.equals(fresh.clock.active) || fresh.clock.round != snapshot.clock.round
+                || !fresh.clock.acts(seat) || fresh.clock.round != snapshot.clock.round
                 || fresh.clock.covered.contains(seat) || seat.equals(fresh.clock.finishing))) return;
             if ("minute".equals(alert.type) && (fresh.clock.deadline != snapshot.clock.deadline
                 || fresh.clock.deadline <= now)) return;

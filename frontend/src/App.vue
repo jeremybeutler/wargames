@@ -1,7 +1,10 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Gameplay from './Gameplay.vue'
 import ThronesGameplay from './thrones/ThronesGameplay.vue'
+
+// The 3D campaign is large, so it is only downloaded when someone opens it.
+const VesperGame = defineAsyncComponent(() => import('./vesper/VesperGame.vue'))
 
 const ART_MAP = { width: 1579, height: 797 }
 const TILE_SIZE = 256
@@ -20,8 +23,9 @@ const TERRAIN_TYPES = [
   { value: 'other', label: 'Other', name: 'Terrain', color: '#d1b56c' },
 ]
 const startParams = new URLSearchParams(window.location.search)
-const appView = ref(startParams.get('view') === 'map' ? 'map' : startParams.get('thrones') ? 'thrones' : 'game')
+const appView = ref(startParams.get('view') === 'map' ? 'map' : startParams.get('thrones') ? 'thrones' : startParams.get('vesper') ? 'vesper' : 'game')
 const thronesCode = ref('')
+const vesperCode = ref('')
 
 /** Opens The Iron Throne, optionally to join a game code typed into War of the Ring's Join box. */
 function openThrones(code) {
@@ -29,11 +33,17 @@ function openThrones(code) {
   appView.value = 'thrones'
 }
 
-function exitThrones() {
+function openVesper(code) {
+  vesperCode.value = code || ''
+  appView.value = 'vesper'
+}
+
+function exitCampaign() {
   const url = new URL(window.location.href)
-  for (const key of ['thrones', 'seat']) url.searchParams.delete(key)
+  for (const key of ['thrones', 'vesper', 'seat']) url.searchParams.delete(key)
   window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
   thronesCode.value = ''
+  vesperCode.value = ''
   appView.value = 'game'
 }
 const mapEditorAuthorized = ref(false)
@@ -858,8 +868,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <ThronesGameplay v-if="appView === 'thrones'" :initial-code="thronesCode" @exit="exitThrones" />
-  <Gameplay v-else-if="appView === 'game'" @open-map-editor="openMapEditor" @open-thrones="openThrones" />
+  <ThronesGameplay v-if="appView === 'thrones'" :initial-code="thronesCode" @exit="exitCampaign" />
+  <VesperGame v-else-if="appView === 'vesper'" :initial-code="vesperCode" @exit="exitCampaign" />
+  <Gameplay v-else-if="appView === 'game'" @open-map-editor="openMapEditor" @open-thrones="openThrones" @open-vesper="openVesper" />
   <main v-else-if="!mapEditorAuthorized" class="map-editor-gate">
     <form class="map-editor-gate-card" @submit.prevent="authorizeMapEditor">
       <p class="section-eyebrow">RESTRICTED VIEW</p>

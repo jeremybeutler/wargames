@@ -25,6 +25,7 @@ public class GameSession {
     private String gameType;
 
     public static final String IRON_THRONE = "iron-throne";
+    public static final String VESPER_WAR = "vesper-war";
 
     protected GameSession() {}
 

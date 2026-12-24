@@ -1615,6 +1615,9 @@ public class GameSessionController {
         if (GameSession.IRON_THRONE.equals(session.getGameType())) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "That code is for a game of The Iron Throne.");
         }
+        if (session.getGameType() != null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "That code is for another campaign.");
+        }
         try {
             Room room = objectMapper.readValue(session.getState(), Room.class);
             hashLegacySecrets(room);

@@ -422,6 +422,31 @@ Games saved on the first, 2:1 map are moved onto this one when they are next ope
 castle nearest its last camp. If a later map moves the castles again, raise
 `ThronesRules.MAP_VERSION`.
 
+## The Vesper War (3D)
+
+A third campaign, in an original setting with its own fleets, worlds, ships and music. Choose **The Vesper War** at
+the start. It is a war over 24 worlds and the star lanes between them, for one player or up to eight.
+
+- **The goal.** The Unlit need two of the four gates, then six wins at Vesper, before round 14 ends. The Vigil win if
+  one lamp still burns, or if House Morrow is broken. A shield protects Vesper until round 5.
+- **A turn.** Every fleet on your side gets one order: attack, move, reinforce or fortify. Then the other side goes.
+- **Battles.** Both sides roll two dice and add their strength. After the first die the attacker fights on, presses
+  the attack for a bonus at greater risk, or withdraws. Ties go to the defender.
+- **Learning it.** A step-by-step guide opens the first time you play, with a practice battle in it. Short tips point
+  out each step of your first turn, and one page introduces each new rule as it arrives: tactics in round 2, doctrines
+  and bounties in round 3, events in round 4 and the siege in round 5. **How to play** opens the guide again.
+- **Suggested orders.** The overview suggests an order and says why, and the same choice is outlined in every list.
+  Taking every suggestion wins most wars against Recruit, the easiest enemy.
+- **Playing alone.** You command your whole side. The enemy's next orders are intercepted and marked on the map.
+- **Playing online.** Choose **Gather commanders** and share the code or link. Teammates command their own fleets and
+  share the empty ones. A side with no players is led by the AI. Between people there are no forecasts, and you see
+  only the fleets near your own.
+- **Slower devices.** The picture lowers its own sharpness to keep moving. **How to play** can also keep battles on
+  the map.
+
+The rules run on the server (`Vesper*.java`), and so do the suggestions, which use only what that player can see. The 3D view is in `frontend/src/vesper/` and is only downloaded when
+someone opens the campaign. Design notes are in `docs/plans/vesper-war.md`.
+
 ## Playing with bots
 
 In either game's lobby, the host can seat a bot in any open seat (**+ Easy bot**

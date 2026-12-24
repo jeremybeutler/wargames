@@ -19,6 +19,10 @@ public class TurnClock {
     public Set<String> left = new HashSet<>(), covered = new HashSet<>();
     public Map<String,Integer> misses = new HashMap<>();
     public boolean missed;
+    /** Everyone acting now, where a whole side shares a turn. Worked out afresh, never saved. */
+    transient Set<String> team = Set.of();
+
+    boolean acts(String seat) { return seat.equals(active) || team.contains(seat); }
 
     record Settings(Integer minutes, Boolean joining, Boolean paused, String action) {}
     record View(int minutes, boolean joining, boolean paused, long seconds, boolean covered, boolean finishing) {}

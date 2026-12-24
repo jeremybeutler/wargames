@@ -21,7 +21,7 @@ import TableTalk from './TableTalk.vue'
 import { fromHere, march, pickWay, svgPoints, wildTrack } from './march.js'
 import TroubleCard from './TroubleCard.vue'
 
-const emit = defineEmits(['open-map-editor', 'open-thrones'])
+const emit = defineEmits(['open-map-editor', 'open-thrones', 'open-vesper'])
 const roster = [
   { id: 'frodo', name: 'Frodo', team: 'Free Peoples', army: 'Hobbits', units: 2, start: 'Hobbiton', initial: 'F' },
   { id: 'theoden', name: 'Théoden', team: 'Free Peoples', army: 'Riders of Rohan', units: 3, start: 'Edoras', initial: 'T' },
@@ -74,11 +74,14 @@ const CAMPAIGN_CHOICES = [
     blurb: 'Free Peoples against the Shadow. Move fellowships, raise armies and race the Ring to Mount Doom.' },
   { id: 'thrones', name: 'The Iron Throne', setting: 'Westeros & Essos', players: '2–7 houses · coalitions',
     blurb: 'Great houses join forces to hold the whole realm, and must survive the Long Night when the Dead march south.' },
+  { id: 'vesper', name: 'The Vesper War', setting: 'Deep space · 3D', players: '1–8 fleets · solo or teams',
+    blurb: 'Six lamps light every road between the stars. Four fleets have sworn to put them out, and four to keep them burning.' },
 ]
 function chooseCampaign(id) {
   error.value = ''
   notice.value = ''
   if (id === 'thrones') emit('open-thrones', '')
+  else if (id === 'vesper') emit('open-vesper', '')
   else currentView.value = 'wotr-home'
 }
 const joinCode = ref('')
@@ -660,12 +663,14 @@ function refreshSavedSessions() {
 /** The latest seats on this device in either campaign, newest first, for the start page. */
 const recentGames = computed(() => {
   if (currentView.value !== 'home') return []
-  let thrones = []
-  try { thrones = JSON.parse(localStorage.getItem('thrones-saved-seats') || '[]') } catch { /* private mode */ }
+  const saved = (key, campaign, query) => {
+    let seats = []
+    try { seats = JSON.parse(localStorage.getItem(key) || '[]') } catch { /* private mode */ }
+    return (Array.isArray(seats) ? seats : []).filter(seat => seat?.code && seat?.seatId).slice(-3).reverse().map(seat => ({ ...seat, campaign, query }))
+  }
   const ring = savedSessions.value.length ? readSavedSeats() : []
   return [...ring.slice(-3).reverse().map(seat => ({ ...seat, campaign: 'War of the Ring', query: 'game' })),
-    ...(Array.isArray(thrones) ? thrones : []).filter(seat => seat?.code && seat?.seatId).slice(-3).reverse()
-      .map(seat => ({ ...seat, campaign: 'The Iron Throne', query: 'thrones' }))]
+    ...saved('thrones-saved-seats', 'The Iron Throne', 'thrones'), ...saved('vesper-saved-seats', 'The Vesper War', 'vesper')]
     .map(seat => ({ ...seat, name: seat.seatId.charAt(0).toUpperCase() + seat.seatId.slice(1),
       href: `/?${seat.query}=${encodeURIComponent(seat.code)}&seat=${encodeURIComponent(seat.seatId)}` }))
 })
@@ -808,6 +813,10 @@ async function findGame() {
     const lookup = await apiRequest(`/api/game-codes/${encodeURIComponent(wanted)}`)
     if (lookup.type === 'iron-throne') {
       emit('open-thrones', wanted)
+      return
+    }
+    if (lookup.type === 'vesper-war') {
+      emit('open-vesper', wanted)
       return
     }
     const room = await apiRequest(`/api/games/${encodeURIComponent(wanted)}`).catch(e => { if(e.status!==403) throw e; return {} })
@@ -3322,6 +3331,9 @@ onBeforeUnmount(() => {
 .campaign-choice-art { min-height: 112px; background-size: cover; background-position: center; filter: saturate(.85) brightness(.85); }
 .campaign-choice-wotr .campaign-choice-art { background-image: linear-gradient(90deg, transparent 60%, rgba(10,9,12,.9)), url('/map-assets/middle-earth/map.webp'); background-position: 72% 60%; }
 .campaign-choice-thrones .campaign-choice-art { background-image: linear-gradient(90deg, transparent 60%, rgba(10,9,12,.9)), url('/map-assets/westeros/map.webp'); background-position: 30% 40%; }
+.campaign-choice-vesper .campaign-choice-art { background: radial-gradient(circle at 46% 50%, #fff3c9 0 2%, #f2b85a 5%, transparent 24%), radial-gradient(ellipse at 40% 60%, #5a3aa0aa, transparent 60%), linear-gradient(120deg, #0a0d1c, #1c1238 55%, #07131f); }
+.campaign-choice-vesper { border-color: #4a3f86; }
+.campaign-choice-vesper:hover, .campaign-choice-vesper:focus-visible { border-color: #a98bff; box-shadow: 0 0 26px rgba(140,110,255,.3); }
 .campaign-choice-thrones { border-color: #6e2a20; }
 .campaign-choice-thrones:hover, .campaign-choice-thrones:focus-visible { border-color: #b3342b; box-shadow: 0 0 26px rgba(179,52,43,.3); }
 .campaign-choice-copy { display: grid; align-content: center; gap: 4px; padding: 14px 16px; }

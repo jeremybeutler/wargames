@@ -11,7 +11,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 /** Enclose MVC dispatch, including Spring's transaction commit, in the bot's game lock. */
 @Component
 class GameGuard extends OncePerRequestFilter {
-    private static final Pattern PATH = Pattern.compile("/api/(games|thrones|game-codes)/([^/]+)(/.*)?");
+    private static final Pattern PATH = Pattern.compile("/api/(games|thrones|vesper|game-codes)/([^/]+)(/.*)?");
     private final Map<String,Integer> failures = new HashMap<>();
     private long window;
     private static final int LIMIT = 16;

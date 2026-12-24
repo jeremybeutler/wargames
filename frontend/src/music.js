@@ -12,6 +12,9 @@ const BAR = 6
 const MOODS = {
   thrones: { drum: true, cutoff: 620, scale: [293.7, 329.6, 349.2, 392, 440, 466.2, 523.3, 587.3],
     chords: [[73.4, 146.8, 174.6, 220], [58.3, 146.8, 174.6, 233.1], [49, 146.8, 196, 233.1], [55, 164.8, 220, 261.6]] },
+  // Slow and wide, over a low pulse: a watch kept through a long night.
+  vesper: { drum: true, cutoff: 540, scale: [277.2, 311.1, 370, 415.3, 466.2, 554.4, 622.3, 740],
+    chords: [[46.2, 138.6, 207.7, 277.2], [61.7, 123.5, 185, 311.1], [51.9, 155.6, 207.7, 246.9], [55, 138.6, 220, 277.2]] },
   ring: { drum: false, cutoff: 900, scale: [293.7, 329.6, 392, 440, 493.9, 587.3, 659.3, 784],
     chords: [[98, 196, 246.9, 293.7], [82.4, 164.8, 196, 246.9], [65.4, 164.8, 196, 261.6], [73.4, 146.8, 220, 293.7]] },
 }
@@ -29,7 +32,7 @@ export function toggleMusic() {
   try { localStorage.setItem('wargames:music', musicOn.value ? 'on' : 'off') } catch { /* not saved */ }
   refresh()
 }
-/** 'thrones', or 'lobby' / 'campaign' for War of the Ring. Empty stops the music. */
+/** 'thrones', 'vesper', or 'lobby' / 'campaign' for War of the Ring. Empty stops the music. */
 export function setMusicScene(next) {
   if (scene === next) return
   scene = next
@@ -51,6 +54,7 @@ async function findFiles() {
 
 function wantedSource() {
   if (!musicOn.value || !scene || document.hidden) return ''
+  if (scene === 'vesper') return 'vesper'
   if (scene === 'thrones') return files?.thrones || 'thrones'
   return files?.[scene] || files?.lobby || files?.campaign || 'ring'
 }

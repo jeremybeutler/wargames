@@ -5,7 +5,7 @@ const messages = {
 }
 self.addEventListener('push', event => event.waitUntil((async () => {
   const {type,url} = event.data.json()
-  if (!Object.hasOwn(messages,type) || !/^\/\?((game)|(thrones))=[A-Z0-9]{6}&seat=[a-z]+$/.test(url)) return
+  if (!Object.hasOwn(messages,type) || !/^\/\?((game)|(thrones)|(vesper))=[A-Z0-9]{6}&seat=[a-z]+$/.test(url)) return
   const target = new URL(url,self.location.origin).href
   const windows = await clients.matchAll({type:'window',includeUncontrolled:true})
   if (windows.some(w => w.url===target && w.visibilityState==='visible')) return

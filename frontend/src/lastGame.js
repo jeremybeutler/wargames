@@ -8,7 +8,7 @@ export function rememberGame(kind, code, seat) {
 }
 
 function lastGame() {
-  const found = document.cookie.match(/(?:^|; )wg_last=(games|thrones)\.([A-Z0-9]{6})\.([a-z]{1,20})(?:;|$)/)
+  const found = document.cookie.match(/(?:^|; )wg_last=(games|thrones|vesper)\.([A-Z0-9]{6})\.([a-z]{1,20})(?:;|$)/)
   return found && { kind: found[1], code: found[2], seat: found[3] }
 }
 
@@ -26,5 +26,5 @@ export function reopenLastGame() {
     sessionStorage.setItem('launched', '1')
   } catch { return }
   const last = lastGame()
-  if (last) history.replaceState(null, '', `/?${last.kind === 'games' ? 'game' : 'thrones'}=${last.code}&seat=${last.seat}`)
+  if (last) history.replaceState(null, '', `/?${last.kind === 'games' ? 'game' : last.kind}=${last.code}&seat=${last.seat}`)
 }

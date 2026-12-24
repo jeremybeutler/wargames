@@ -57,10 +57,10 @@ function offerByDefault() {
   if (props.seat === 'host' || store.get(OFF) || !mode.value) return
   if (device.capable && permission.value === 'granted') return save()
   if (store.get(ASKED) === props.base) return
-  // Never on top of a tutorial, a battle or another window.
+  // Never on top of a tutorial, a battle or another window. A campaign can also ask it to wait with data-hold-alerts.
   let clear = 0
   waiting = setInterval(()=>{
-    clear = document.hidden || document.querySelector('[role="dialog"],dialog[open]') ? 0 : clear+1
+    clear = document.hidden || document.querySelector('[role="dialog"],dialog[open],[data-hold-alerts]') ? 0 : clear+1
     if (clear < 3) return
     clearInterval(waiting)
     if (!enabled.value && !store.get(OFF)) openGuide()
