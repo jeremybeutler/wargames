@@ -66,7 +66,7 @@ final class ThronesBot {
      * whim half the time.
      */
     static boolean acceptsInvitation(ThronesGame game, Room room, House bot, House from, Random random) {
-        if (!bot.alive || !from.alive) return false;
+        if (!game.eligible(room, bot, from) || !bot.alive || !from.alive) return false;
         if (game.winter(room)) return true;
         boolean deadNear = room.houses.stream().anyMatch(other -> other.alive && ThronesRules.isDead(other.id)
             && ThronesMap.distance(other.x, other.y, bot.x, bot.y) < 20);
@@ -137,7 +137,7 @@ final class ThronesBot {
     private boolean attackHere() {
         if (!myTurn() || bot.attacksLeft <= 0) return false;
         List<House> enemies = game.enemiesAt(room, bot).stream()
-            .filter(enemy -> !game.allied(room, bot.id, enemy.id)).toList();
+            .filter(enemy -> !(game.allied(room, bot.id, enemy.id) || game.peaceful(room, bot.id, enemy.id))).toList();
         if (!enemies.isEmpty()) {
             House target = enemies.get(0);
             if (odds(target) < threshold()) return false;
@@ -145,7 +145,7 @@ final class ThronesBot {
             return true;
         }
         Castle castle = ThronesGame.castleAt(room, bot.x, bot.y);
-        if (castle == null || castle.owner.equals(bot.id) || game.allied(room, bot.id, castle.owner)) return false;
+        if (castle == null || castle.owner.equals(bot.id) || (game.allied(room, bot.id, castle.owner) || game.peaceful(room, bot.id, castle.owner))) return false;
         if (ThronesRules.isDead(bot.id) && !game.winter(room)) return false;
         double chance = odds(castle);
         if (chance < threshold() && !(castle.units == 0 && chance > 0.3)) return false;
@@ -170,19 +170,27 @@ final class ThronesBot {
     private record Goal(double x, double y, double value, double odds) {}
 
     private double[] goal() {
+        if (game.close(room,bot.id)) {
+            for (Castle c : room.castles) {
+                if (c.great && c.owner.equals(bot.id) && room.houses.stream().anyMatch(e -> e.alive && !e.hidden
+                    && e != bot && !game.allied(room,bot.id,e.id) && ThronesMap.distance(c.x,c.y,e.x,e.y) < 6))
+                    return new double[]{c.x,c.y};
+            }
+        }
         List<Goal> goals = new ArrayList<>();
         boolean canCrossWater = !bot.dragons.isEmpty() || "greyjoy".equals(bot.id);
         for (Castle castle : room.castles) {
-            if (castle.owner.equals(bot.id) || game.allied(room, bot.id, castle.owner)) continue;
+            if (castle.owner.equals(bot.id) || (game.allied(room, bot.id, castle.owner) || game.peaceful(room, bot.id, castle.owner))) continue;
             if (!canCrossWater && map.waterFraction(bot.x, bot.y, castle.x, castle.y) > 0) continue;
             double value = 1;
-            if (castle.great) value = 2.5;
+            if (castle.great) value = room.rulesVersion >= 2 ? 5 : 2.5;
             if (ThronesRules.KINGS_LANDING.equals(castle.name)) value = 4;
+            if (castle.great && game.close(room, castle.owner)) value *= 3;
             if (ThronesRules.NEUTRAL.equals(castle.owner)) value *= 0.9;
             goals.add(new Goal(castle.x, castle.y, value, odds(castle)));
         }
         for (House enemy : room.houses) {
-            if (enemy == bot || !enemy.alive || enemy.hidden || game.allied(room, bot.id, enemy.id)) continue;
+            if (enemy == bot || !enemy.alive || enemy.hidden || (game.allied(room, bot.id, enemy.id) || game.peaceful(room, bot.id, enemy.id))) continue;
             if (!canCrossWater && map.waterFraction(bot.x, bot.y, enemy.x, enemy.y) > 0) continue;
             goals.add(new Goal(enemy.x, enemy.y, ThronesRules.isDead(enemy.id) ? 1.4 : 1.2, odds(enemy)));
         }

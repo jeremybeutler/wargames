@@ -6,6 +6,8 @@ import java.util.List;
 
 /** The saved state of a game of The Iron Throne, stored as JSON in game_sessions. */
 final class ThronesState {
+    record Truce(String from, String to, int through) {}
+
     private ThronesState() {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -32,6 +34,7 @@ final class ThronesState {
         public List<House> houses = new ArrayList<>();
         public List<Castle> castles = new ArrayList<>();
         public List<Coalition> coalitions = new ArrayList<>();
+        public List<Truce> truces = new ArrayList<>();
         public List<Invite> invites = new ArrayList<>();
         /** Set once Winter first falls, so everyone sees the Long Night begin. */
         public boolean longNight;

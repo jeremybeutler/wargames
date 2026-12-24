@@ -46,6 +46,86 @@ class ThronesGameTest {
         return room;
     }
 
+    private void give(Room room, int count, String owner) {
+        room.castles.stream().filter(c -> c.great && c.owner.equals(ThronesRules.NEUTRAL)).limit(count)
+            .forEach(c -> c.owner = owner);
+    }
+
+    private Room modern() {
+        Room room = room();
+        room.rulesVersion = 2;
+        room.castles.forEach(c -> c.owner = ThronesRules.NEUTRAL);
+        return room;
+    }
+
+    @Test void seatsAndTies() {
+        Room r = modern();
+        give(r,3,"stark");
+        game.endRound(r);
+        assertTrue(r.winners.isEmpty());
+        give(r,1,"stark");
+        game.checkLastStanding(r);
+        assertTrue(r.winners.isEmpty());
+        give(r,4,"lannister");
+        game.endRound(r);
+        assertTrue(r.winners.isEmpty());
+        give(r,1,"stark");
+        game.endRound(r);
+        assertEquals(List.of("stark"),r.winners);
+    }
+
+    @Test void coalitionRulesAndCall() {
+        Room r = modern();
+        House a = house(r,"stark"), b = house(r,"lannister");
+        assertThrows(RuleException.class, () -> game.invite(r,a,b.id,false));
+        r.round = 2;
+        game.invite(r,a,b.id,false);
+        game.respond(r,b,a.id,true);
+        assertThrows(RuleException.class, () -> game.invite(r,a,"targaryen",false));
+        give(r,4,a.id);
+        assertEquals(1,game.call(r,b.id));
+        give(r,1,b.id);
+        game.endRound(r);
+        assertTrue(r.winners.isEmpty());
+        give(r,1,b.id);
+        game.endRound(r);
+        assertEquals(2,r.winners.size());
+    }
+
+    @Test void recheckAndTruce() {
+        Room r = modern();
+        House a = house(r,"stark"), b = house(r,"lannister");
+        r.round = 2;
+        game.invite(r,a,b.id,false);
+        give(r,3,a.id);
+        assertThrows(RuleException.class, () -> game.respond(r,b,a.id,true));
+        assertThrows(RuleException.class, () -> game.invite(r,a,b.id,false));
+        game.truce(r,a,b.id,null);
+        game.truce(r,b,a.id,true);
+        assertTrue(game.peaceful(r,a.id,b.id));
+        assertFalse(game.allied(r,a.id,b.id));
+        b.x=a.x; b.y=a.y;
+        assertThrows(RuleException.class, () -> game.attack(r,a,b.id));
+        r.round = 5;
+        assertFalse(game.peaceful(r,a.id,b.id));
+    }
+
+    @Test void oathExpires() {
+        Room r = modern();
+        r.round = 2;
+        House a = house(r,"stark"), b = house(r,"lannister");
+        game.invite(r,a,b.id,false);
+        game.respond(r,b,a.id,true);
+        game.leave(r,a);
+        give(r,4,a.id);
+        r.round = 4;
+        game.endRound(r);
+        assertTrue(r.winners.isEmpty());
+        r.round++;
+        game.endRound(r);
+        assertEquals(List.of(a.id),r.winners);
+    }
+
     private static int order(String id) {
         return List.of("stark", "lannister", "targaryen", "baratheon", "greyjoy", "tyrell", "martell",
             "dead", "deadfrost", "deadhard").indexOf(id);

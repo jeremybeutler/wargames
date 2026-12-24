@@ -152,7 +152,7 @@ final class ThronesGame {
         room.turnIndex = 0;
         room.events.add("Turn order: " + room.turnOrderIds.stream().map(id -> house(room, id).name)
             .collect(Collectors.joining(", ")) + ".");
-        room.events.add("Beyond the Wall, the Dead wait for Winter. Hold every castle in the realm to win, together or alone.");
+        room.events.add(room.rulesVersion >= 2 ? "Hold four great seats alone or six with one ally at round end. The Dead wait for Winter." : "Beyond the Wall, the Dead wait for Winter. Hold every castle in the realm to win, together or alone.");
         room.events.add("Round 1 begins. It is Summer.");
         beginTurn(room);
         runComputerTurns(room);
@@ -418,6 +418,7 @@ final class ThronesGame {
         List<House> enemies = enemiesAt(room, attacker);
         House targetHouse = room.houses.stream().filter(house -> house.id.equals(targetId)).findFirst().orElse(null);
         if (targetHouse != null) {
+            if (peaceful(room, attacker.id, targetHouse.id)) throw new RuleException("A truce protects that army.");
             if (allied(room, attacker.id, targetHouse.id)) {
                 throw new RuleException("You have a pact with " + targetHouse.name + ". Break it first.");
             }
@@ -431,6 +432,7 @@ final class ThronesGame {
             .orElseThrow(() -> new RuleException("Choose an army or castle to attack."));
         if (!same(attacker.x, attacker.y, castle.x, castle.y)) throw new RuleException("Move onto " + castle.name + " to attack it.");
         if (castle.owner.equals(attacker.id)) throw new RuleException("You already hold " + castle.name + ".");
+        if (peaceful(room, attacker.id, castle.owner)) throw new RuleException("A truce protects that castle.");
         if (allied(room, attacker.id, castle.owner)) {
             throw new RuleException(house(room, castle.owner).name + " is your ally. Break the pact first.");
         }
@@ -481,7 +483,7 @@ final class ThronesGame {
 
     List<House> enemiesAt(Room room, House house) {
         return room.houses.stream().filter(other -> other.alive && !other.id.equals(house.id)
-            && !allied(room, house.id, other.id) && same(house.x, house.y, other.x, other.y)).toList();
+            && !peaceful(room, house.id, other.id) && !allied(room, house.id, other.id) && same(house.x, house.y, other.x, other.y)).toList();
     }
 
     void fight(Room room, House attacker, House defender) {
@@ -495,7 +497,7 @@ final class ThronesGame {
         int defenseDice = tactic.defenseDice(dice(room, defender) + helpers.stream().mapToInt(helper -> helper.units).sum());
         int attackModifier = attackModifier(room, attacker, defender.id, null) + tactic.attackBonus();
         int defenseModifier = defenseModifier(room, defender, attacker);
-        Battle.Result result = Battle.roll(dice(room, attacker), attackModifier, defenseDice, defenseModifier, d6);
+        Battle.Result result = Battle.roll(dice(room, attacker) + call(room, defender.id), attackModifier, defenseDice, defenseModifier, d6);
         attacker.shaken = false;
         defender.shaken = false;
         reveal(room, attacker);
@@ -537,7 +539,7 @@ final class ThronesGame {
     void siege(Room room, House attacker, Castle castle, Battle.Tactic tactic) {
         int attackModifier = attackModifier(room, attacker, castle.owner, castle) + tactic.attackBonus();
         int defenseModifier = castleDefenseModifier(room, castle);
-        Battle.Result result = Battle.roll(dice(room, attacker), attackModifier, tactic.defenseDice(Math.max(1, castle.units)),
+        Battle.Result result = Battle.roll(dice(room, attacker) + call(room, castle.owner), attackModifier, tactic.defenseDice(Math.max(1, castle.units)),
             defenseModifier, d6);
         attacker.shaken = false;
         reveal(room, attacker);
@@ -803,7 +805,7 @@ final class ThronesGame {
 
     int income(Room room, House house) {
         if (ThronesRules.isDead(house.id)) return 0;
-        if (house.oathbreakerUntil >= room.round || fateActive(room, "blight")) return 0;
+        if ((room.rulesVersion < 2 && house.oathbreakerUntil >= room.round) || fateActive(room, "blight")) return 0;
         int income = "lannister".equals(house.id) ? 2 : 0;
         for (Castle castle : room.castles) {
             if (!castle.owner.equals(house.id)) continue;
@@ -829,8 +831,62 @@ final class ThronesGame {
     }
 
     /** Invite another house to join forces; it answers when it likes (bots answer at once). */
+    static final int SOLO = 4, PAIR = 6, ALLIANCE_LIMIT = 3, CALL = 4, PENALTY = 2, TRUCE = 3;
+
+    boolean eligible(Room room, House a, House b) {
+        return room.rulesVersion < 2 || (room.round >= 2 && a.alive && b.alive
+            && room.houses.stream().filter(h -> h.alive && !ThronesRules.isDead(h.id)).count() >= 3
+            && coalitionOf(room, a.id) == null && coalitionOf(room, b.id) == null
+            && a.oathbreakerUntil < room.round && b.oathbreakerUntil < room.round
+            && greatSeats(room, a.id) < ALLIANCE_LIMIT && greatSeats(room, b.id) < ALLIANCE_LIMIT);
+    }
+
+    private void checkPair(Room room, House a, House b) {
+        if (!eligible(room, a, b)) throw new RuleException(
+            "From round 2 with three living houses, both partners must be free, trusted and below three great seats.");
+    }
+
+    boolean peaceful(Room room, String a, String b) {
+        return room.truces.stream().anyMatch(p -> p.through() >= room.round && p.through() > 0
+            && ((p.from().equals(a) && p.to().equals(b)) || (p.from().equals(b) && p.to().equals(a))));
+    }
+
+    void truce(Room room, House actor, String target, Boolean accept) {
+        House other = house(room, target);
+        if (room.rulesVersion < 2 || actor == other || !actor.alive || !other.alive
+            || ThronesRules.isDead(actor.id) || ThronesRules.isDead(target) || peaceful(room, actor.id, target))
+            throw new RuleException("Choose a living house without an active truce.");
+        var offer = new ThronesState.Truce(actor.id, target, 0);
+        var reverse = new ThronesState.Truce(target, actor.id, 0);
+        if (accept == null) {
+            if (room.truces.contains(offer) || room.truces.contains(reverse)) throw new RuleException("Offer pending.");
+            room.truces.add(offer);
+            room.events.add(actor.name + " offered a truce to " + other.name + ".");
+            if (other.bot != null) truce(room, other, actor.id, !close(room, actor.id));
+        } else {
+            if (!room.truces.remove(reverse)) throw new RuleException("No offer pending.");
+            if (accept) room.truces.add(new ThronesState.Truce(target, actor.id, room.round + TRUCE - 1));
+            room.events.add(actor.name + (accept ? " accepted" : " refused") + " a truce with " + other.name + ".");
+        }
+    }
+
+    long score(Room room, String id) {
+        Coalition pair = coalitionOf(room, id);
+        return pair == null ? greatSeats(room, id) : pair.members.stream().mapToLong(i -> greatSeats(room,i)).sum();
+    }
+
+    boolean close(Room room, String id) {
+        return room.rulesVersion >= 2 && !ThronesRules.NEUTRAL.equals(id) && !ThronesRules.isDead(id)
+            && score(room,id) >= (coalitionOf(room,id) == null ? SOLO : PAIR) - 1;
+    }
+
+    int call(Room room, String target) {
+        return room.rulesVersion >= 2 && coalitionOf(room,target) != null && score(room,target) >= CALL ? 1 : 0;
+    }
+
     void invite(Room room, House from, String toId, boolean royal) {
         House to = house(room, toId);
+        checkPair(room, from, to);
         if (from.id.equals(to.id)) throw new RuleException("Choose another house.");
         if (ThronesRules.isDead(from.id) || ThronesRules.isDead(to.id)) throw new RuleException("No one joins forces with the Dead.");
         if (!from.alive) throw new RuleException(from.name + " is no more.");
@@ -883,6 +939,7 @@ final class ThronesGame {
     }
 
     private void joinForces(Room room, House a, House b) {
+        checkPair(room, a, b);
         Coalition first = coalitionOf(room, a.id);
         Coalition second = coalitionOf(room, b.id);
         if (first == null && second == null) {
@@ -910,7 +967,7 @@ final class ThronesGame {
         }
         coalition.members.remove(house.id);
         house.redWeddingTargets = new ArrayList<>(coalition.members);
-        house.oathbreakerUntil = room.round + ThronesRules.OATHBREAKER_ROUNDS;
+        house.oathbreakerUntil = room.round + (room.rulesVersion >= 2 ? PENALTY : ThronesRules.OATHBREAKER_ROUNDS);
         house.forged = false;
         if (coalition.members.size() < 2) room.coalitions.remove(coalition);
         room.invites.removeIf(invite -> invite.from.equals(house.id) || invite.to.equals(house.id));
@@ -974,7 +1031,7 @@ final class ThronesGame {
                 room.events.add("Wildfire! Green flame bursts beneath King's Landing.");
                 for (House enemy : enemiesAt(room, house)) loseUnits(room, enemy, 2, house);
                 Castle city = castleNamed(room, ThronesRules.KINGS_LANDING);
-                if (city != null && !friendly(room, house.id, city.owner)) city.units = Math.max(0, city.units - 2);
+                if (city != null && !peaceful(room, house.id, city.owner) && !friendly(room, house.id, city.owner)) city.units = Math.max(0, city.units - 2);
             }
             case "targaryen" -> {
                 if (house.attacked) throw new RuleException("Call the screamers before your first attack.");
@@ -984,7 +1041,7 @@ final class ThronesGame {
             }
             case "baratheon" -> {
                 House victim = house(room, target);
-                if (!victim.alive || victim.id.equals(house.id) || ThronesRules.isDead(victim.id)) {
+                if (peaceful(room, house.id, victim.id) || !victim.alive || victim.id.equals(house.id) || ThronesRules.isDead(victim.id)) {
                     throw new RuleException("Choose a living rival house.");
                 }
                 if (victim.heirIndex >= victim.heirs.size() - 1) {
@@ -995,7 +1052,7 @@ final class ThronesGame {
             }
             case "greyjoy" -> {
                 Castle castle = castleAt(room, house.x, house.y);
-                if (castle == null || friendly(room, house.id, castle.owner)) throw new RuleException("Stand at a castle to reave.");
+                if (castle == null || peaceful(room, house.id, castle.owner) || friendly(room, house.id, castle.owner)) throw new RuleException("Stand at a castle to reave.");
                 if (!(castle.port || map.nearWater(castle.x, castle.y, 2.0))) throw new RuleException("Only coastal castles can be reaved.");
                 if (castle.units > 1) throw new RuleException(castle.name + " is too well defended to reave.");
                 if (!enemiesAt(room, house).isEmpty()) throw new RuleException("An army defends " + castle.name + ".");
@@ -1005,7 +1062,7 @@ final class ThronesGame {
             case "tyrell" -> throw new RuleException("Offer a Royal Wedding from the Houses panel.");
             case "martell" -> {
                 House rival = house(room, target);
-                if (!rival.alive || rival.id.equals(house.id) || ThronesRules.isDead(rival.id)
+                if (peaceful(room, house.id, rival.id) || !rival.alive || rival.id.equals(house.id) || ThronesRules.isDead(rival.id)
                     || !same(house.x, house.y, rival.x, rival.y)) {
                     throw new RuleException("Challenge a leader whose army stands with yours.");
                 }
@@ -1303,17 +1360,32 @@ final class ThronesGame {
             List<String> ids = side.stream().map(member -> member.id).toList();
             String names = side.stream().map(member -> member.name).collect(Collectors.joining(" and "));
             boolean together = side.size() > 1;
-            if (endOfRound && room.castles.stream().allMatch(castle -> ids.contains(castle.owner))) {
+            if (room.rulesVersion < 2 && endOfRound && room.castles.stream().allMatch(castle -> ids.contains(castle.owner))) {
                 declare(room, ids, names + (together ? " hold" : " holds") + " every castle in the realm and "
                     + (together ? "win together!" : "wins!"));
                 return;
             }
+            if (room.rulesVersion >= 2 && house.oathbreakerUntil >= room.round) continue;
             if (!deadAlive && living.stream().allMatch(other -> ids.contains(other.id))) {
                 declare(room, ids, names + (together ? " are" : " is") + " the last standing and "
                     + (together ? "win together!" : "wins!"));
                 return;
             }
         }
+        if (!endOfRound || room.rulesVersion < 2) return;
+        long best = 0;
+        List<House> winners = List.of();
+        for (House h : living) {
+            List<House> team = side(room, h);
+            if (team.stream().anyMatch(m -> m.oathbreakerUntil >= room.round)
+                || !team.stream().map(m -> m.id).sorted().findFirst().orElseThrow().equals(h.id)) continue;
+            long seats = score(room,h.id);
+            if (seats < (team.size() == 1 ? SOLO : PAIR) || seats < best) continue;
+            winners = seats == best ? List.of() : team;
+            best = seats;
+        }
+        if (!winners.isEmpty()) declare(room, winners.stream().map(m -> m.id).toList(),
+            winners.stream().map(m -> m.name).collect(Collectors.joining(" and ")) + " won with " + best + " great seats.");
     }
 
     long castlesHeld(Room room, List<House> side) {

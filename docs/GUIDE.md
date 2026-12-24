@@ -326,8 +326,7 @@ always in the game, as three armies the server plays.
 The first time a player opens a game, a four-card **How to play** guide explains
 it; the button of that name opens it again, with a link to the full rules. In short:
 
-- **The goal.** Hold every castle on the map at the end of a round, alone or with
-  your coalition; everyone in the coalition wins. Being the last side standing
+- **The goal.** At round end hold four of the nine great seats alone or six with your one ally. More seats breaks a tie. Equal sides play on. Older games still require every castle and allow larger coalitions. Being the last side standing
   (every house outside your coalition, and the Dead, destroyed) also wins. The
   Dead win if every living house falls, or if they hold every castle. Neutral
   castles start with small garrisons (1, or 2 for great seats and cities) so the
@@ -352,12 +351,7 @@ it; the button of that name opens it again, with a link to the full rules. In sh
   a keep in the holder's colour with garrison dots, and round portraits.
 - **Succession.** When a leader falls, the next heir rises at the house's seat.
   A house is out when its line ends or it holds no castle.
-- **Coalitions.** Invite houses from the **Houses** panel at any time; accepting
-  joins your coalitions together. Partners can't attack each other, see each
-  other's armies, defend together and win together. Leaving (on your turn) and
-  attacking a former partner the same turn is a Red Wedding (+2 per die), and
-  makes you an oathbreaker: no new partners and no income for 3 rounds. Bots
-  accept an invitation when they are outnumbered or the Dead are near.
+- **Coalitions.** From round two, while three houses live, two free houses each below three great seats can ally in **Houses**. Share sight, defence and victory. At four seats together, attackers gain one die against either partner. Leaving blocks new alliances and wins through the next two rounds, with normal income. Red Wedding grants +2 per die against a former ally that turn. A truce prevents attacks for three rounds including the current one, with no shared benefits. Older games keep their three-round income penalty.
 - **The Long Night.** Winter arrives in round 8 (Fate cards can bring it
   sooner), and everyone sees it fall. Snow creeps south, the Dead's three armies
   grow every round, march on the Wall and then spread across the realm. Partners

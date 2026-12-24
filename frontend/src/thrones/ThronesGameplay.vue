@@ -173,10 +173,10 @@ const attackTargets = computed(() => {
   const target = (fields, againstWalls, theirMod) => {
     const used = usableTactic(tactic.value, { againstWalls, allyNear: allyNear.value })
     const odds = withTactic(used, { attackMod: myMod, defenseDice: fields.dice })
-    return { ...fields, tactic: used, dice: odds.defenseDice, odds: winChance(dice(own.value), odds.defenseDice, odds.attackMod, theirMod) }
+    return { ...fields, tactic: used, dice: odds.defenseDice, odds: winChance(dice(own.value) + (modern.value && coalitionOf(fields.house) && castlesOf(sideIds(fields.house))>=4 ? 1 : 0), odds.defenseDice, odds.attackMod, theirMod) }
   }
   if (enemiesHere.value.length) {
-    return enemiesHere.value.map(enemy => {
+    return enemiesHere.value.filter(e=>!truceWith(e.id)?.through).map(enemy => {
       const helpers = houses.value.filter(other => other.alive && other.id !== enemy.id && other.x !== null
         && allied(enemy.id, other.id) && same(other.x, other.y, enemy.x, enemy.y))
       const theirDice = (dice(enemy) || 1) + helpers.reduce((sum, helper) => sum + (helper.units || 0), 0)
@@ -184,7 +184,7 @@ const attackTargets = computed(() => {
     })
   }
   const castle = castleHere.value
-  if (castle && castle.owner !== own.value.id && !allied(own.value.id, castle.owner)) {
+  if (castle && !truceWith(castle.owner)?.through && castle.owner !== own.value.id && !allied(own.value.id, castle.owner)) {
     return [target({ id: castle.id, label: castle.name, house: castle.owner, dice: Math.max(1, castle.units), kind: 'castle' }, true, 0)]
   }
   return []
@@ -252,16 +252,33 @@ watch(powerTargets, targets => {
 })
 
 // ------------------------------------------------------------------ coalitions and the goal
+const modern = computed(() => game.value?.rulesVersion >= 2)
+const goalText = 'At round end hold 4 great seats alone or 6 with one ally. Most seats wins, ties play on.'
+const pactText = 'From round 2 with three living houses, two unallied houses with fewer than three great seats each can ally. At four combined, enemies gain one attack die against either. Leaving blocks wins and alliances through the next two rounds. A three-round truce only prevents attacks.'
+function truceWith(id) {
+  return game.value?.truces?.find(p => [p.from,p.to].includes(id) && [p.from,p.to].includes(own.value?.id))
+}
+function blocked(member) {
+  if (!modern.value) return ''
+  if (game.value.round < 2) return 'Alliances open in round 2'
+  if (houses.value.filter(h => h.alive && !isDead(h.id)).length < 3) return 'Need three living houses'
+  if (myCoalition.value || coalitionOf(member.id)) return 'Already paired'
+  if (isOathbreaker.value || member.oathbreakerUntil >= game.value.round) return 'Oathbreaker'
+  if ([own.value.id, member.id].some(id => castlesOf([id]) >= 3)) return 'Already holds three seats'
+  return ''
+}
+const warning = computed(() => modern.value ? sides.value.filter(s => !s.dead && s.castles === (s.coalition ? 5 : 3))
+  .map(s=>s.members.map(m=>m.name).join(' + ')).join(', ') : '')
 const invites = computed(() => game.value?.invites || [])
 const incomingInvites = computed(() => invites.value.filter(invite => invite.to === own.value?.id))
 const isOathbreaker = computed(() => Boolean(own.value) && own.value.oathbreakerUntil >= (game.value?.round || 0))
 const mySide = computed(() => own.value ? sideIds(own.value.id) : [])
 const myCoalition = computed(() => own.value ? coalitionOf(own.value.id) : null)
 function castlesOf(ids) {
-  return castles.value.filter(castle => ids.includes(castle.owner)).length
+  return castles.value.filter(castle => ids.includes(castle.owner) && (!modern.value || castle.great)).length
 }
 const deadCastles = computed(() => castles.value.filter(castle => isDead(castle.owner)).length)
-const totalCastles = computed(() => game.value?.totalCastles || castles.value.length || 1)
+const totalCastles = computed(() => modern.value ? (myCoalition.value || (!own.value && sides.value.find(s=>!s.dead)?.coalition) ? 6 : 4) : game.value?.totalCastles || castles.value.length || 1)
 
 /** Every side in the game: each coalition, each house standing alone, and the Dead. */
 const sides = computed(() => {
@@ -1016,7 +1033,7 @@ function battleSummary(log) {
   return log.attackerFell ? `${log.attacker} fell.` : `${log.defender} held.`
 }
 
-const GUIDE = [
+const legacyGuide = [
   { icon: 'castle', title: 'Hold the whole map',
     text: 'Win by holding every castle on the map, alone or with your coalition. Being the last side standing wins too.' },
   { icon: 'march', title: 'Your turn',
@@ -1026,6 +1043,8 @@ const GUIDE = [
   { icon: 'snow', title: 'The Long Night',
     text: 'When Winter comes, three armies of the Dead march south to take the realm. Fight them side by side to be forged in winter: +1 on every die for the rest of the game.' },
 ]
+const GUIDE = computed(() => modern.value ? legacyGuide.map((card,i) =>
+  i===0 ? {...card,title:'Hold the great seats',text:goalText} : card.icon==='pact' ? {...card,text:pactText} : card) : legacyGuide)
 function openGuide() {
   guideStep.value = 0
   guideOpen.value = true
@@ -1143,7 +1162,7 @@ onBeforeUnmount(() => {
         <header><h2 id="rules-title">The rules</h2><button type="button" aria-label="Close" @click="rulesOpen = false">×</button></header>
         <h3>Winning</h3>
         <ul>
-          <li>Hold <b>every castle on the map</b> at the end of a round, alone or with your coalition. Everyone in the coalition wins.</li>
+          <li v-if="modern">{{ goalText }}</li><li v-else>Hold <b>every castle on the map</b> at the end of a round, alone or with your coalition. Everyone in the coalition wins.</li>
           <li>Or be the <b>last side standing</b>: every house outside your coalition, and the Dead, destroyed.</li>
           <li>The Dead win if every living house falls, or if they hold every castle.</li>
         </ul>
@@ -1176,9 +1195,9 @@ onBeforeUnmount(() => {
         </ul>
         <h3>Coalitions</h3>
         <ul>
-          <li>Invite any house from the Houses panel, at any time. Accepting joins your coalitions together.</li>
+          <li v-if="modern">{{ pactText }} A Red Wedding still gives +2 per die against a former ally the turn you leave.</li><li v-else>Invite any house from the Houses panel, at any time. Accepting joins your coalitions together.</li>
           <li>Partners can't attack each other, see each other's armies, defend together and win together.</li>
-          <li>Leave on your turn. Attacking a former partner that same turn is a <b>Red Wedding</b> (+2 on every die), and makes you an oathbreaker: no new partners and no income for 3 rounds.</li>
+          <li v-if="!modern">Leave on your turn. Attacking a former partner that same turn is a <b>Red Wedding</b> (+2 on every die), and makes you an oathbreaker: no new partners and no income for 3 rounds.</li>
           <li><b>Forged in winter:</b> partners who both fight the Dead during the Long Night get +1 on every die for the rest of the game, while they stay together.</li>
         </ul>
         <h3>Seasons and the Long Night</h3>
@@ -1292,6 +1311,7 @@ onBeforeUnmount(() => {
         <h1>Choose your house</h1>
       </div>
       <div class="house-grid">
+        <p v-if="modern">{{ goalText }}</p>
         <button v-for="item in lobbyHouses" :key="item.id" type="button" class="house-tile"
           :class="{ chosen: chosenHouse === item.id, taken: item.claimed || isDead(item.id) }" :disabled="item.claimed || isDead(item.id)"
           :style="houseStyle(item.id)" @click="chosenHouse = item.id">
@@ -1360,13 +1380,14 @@ onBeforeUnmount(() => {
           <ul><li v-for="line in seasonEffects" :key="line">{{ line }}</li></ul>
           <button type="button" class="ghost-button" @click="seasonOpen = false">Got it</button>
         </div>
-        <div class="goal" :title="`Win by holding all ${totalCastles} castles`">
+        <div v-if="warning" class="seat-alert">{{ warning }} · one seat away</div>
+        <div class="goal" :title="modern ? goalText : `Win by holding all ${totalCastles} castles`">
           <span class="goal-label">{{ goalLabel }}</span>
           <span class="goal-bar" aria-hidden="true">
             <i class="mine" :style="{ width: pct(myCastles / totalCastles * 100) }"></i>
-            <i class="dead" :style="{ width: pct(deadCastles / totalCastles * 100) }"></i>
+            <i v-if="!modern" class="dead" :style="{ width: pct(deadCastles / totalCastles * 100) }"></i>
           </span>
-          <span class="goal-count"><b>{{ myCastles }}</b> / {{ totalCastles }} castles</span>
+          <span class="goal-count"><b>{{ myCastles }}</b> / {{ totalCastles }} {{ modern ? "great seats" : "castles" }}</span>
           <span v-if="deadCastles" class="goal-dead">The Dead {{ deadCastles }}</span>
         </div>
         <span v-if="own?.alive" class="chip gold">{{ own.gold }} gold <small>+{{ own.income }}</small></span>
@@ -1580,11 +1601,11 @@ onBeforeUnmount(() => {
       <div v-if="housesOpen" class="drawer-backdrop" @click.self="housesOpen = false">
         <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="houses-title">
           <header><h2 id="houses-title">Houses</h2><button type="button" aria-label="Close" @click="housesOpen = false">×</button></header>
-          <p class="hint">Hold every castle together to win. Partners can't attack each other, see each other's armies, defend together and win together.</p>
+          <p v-if="modern" class="hint">{{ goalText }} {{ pactText }}</p><p v-else class="hint">Hold every castle together to win. Partners can't attack each other, see each other's armies, defend together and win together.</p>
           <section v-for="side in sides" :key="side.key" class="side" :class="{ mine: side.members.some(m => m.id === own?.id), dead: side.dead }">
             <div class="side-head">
               <strong>{{ side.title }}</strong>
-              <span>{{ side.castles }} / {{ totalCastles }} castles</span>
+              <span>{{ side.castles }} / {{ modern && !side.dead ? (side.coalition ? 6 : 4) + " great seats" : game.totalCastles + " castles" }}</span>
               <span v-if="side.forged >= 2" class="badge winter">Forged in winter</span>
             </div>
             <div v-for="member in side.members" :key="member.id" class="member" :style="houseStyle(member.id)">
@@ -1594,7 +1615,16 @@ onBeforeUnmount(() => {
                 <small>{{ member.name }} · {{ member.units === null ? 'hidden' : `${member.units} units` }}{{ member.ai ? '' : member.bot ? ' · bot' : member.playerName ? ` · ${member.playerName}` : '' }}</small>
               </span>
               <template v-if="own?.alive && member.id !== own.id && !member.dead && !allied(own.id, member.id) && !over">
-                <span v-if="invites.some(i => i.from === own.id && i.to === member.id)" class="hint">invited</span>
+                <template v-if="modern">
+                  <span v-if="truceWith(member.id)?.through">Truce through R{{ truceWith(member.id).through }}</span>
+                  <template v-else-if="truceWith(member.id)?.to===own.id">
+                    <button v-for="accept in [true,false]" :key="String(accept)" class="action-button small" @click="act('truce',{houseId:member.id,accept})">{{ accept ? 'Accept' : 'Decline' }} truce</button>
+                  </template>
+                  <span v-else-if="truceWith(member.id)">Truce offered</span>
+                  <button v-else class="action-button small" @click="act('truce',{houseId:member.id})">Offer truce</button>
+                </template>
+                <span v-if="blocked(member)" class="hint">{{ blocked(member) }}</span>
+                <span v-else-if="invites.some(i => i.from === own.id && i.to === member.id)" class="hint">invited</span>
                 <template v-else>
                   <button class="action-button small" type="button" :disabled="busy || isOathbreaker || member.oathbreakerUntil >= game.round"
                     @click="act('coalitions/invite', { houseId: member.id })">Invite</button>
@@ -1606,7 +1636,7 @@ onBeforeUnmount(() => {
             <div v-if="myCoalition && side.key === myCoalition.id && !over" class="leave">
               <button class="danger small" type="button" :disabled="busy || !isMyTurn || own.lockedUntil >= game.round" @click="act('coalitions/leave')">Leave the coalition</button>
               <span class="hint">{{ own.lockedUntil >= game.round ? `A Royal Wedding binds you until round ${own.lockedUntil}.`
-                : 'On your turn. Attack a former partner the same turn for a Red Wedding (+2 per die), but you become an oathbreaker for 3 rounds.' }}</span>
+                : modern ? 'Leaving blocks alliances and wins through the next two rounds. Red Wedding gives +2 per die this turn.' : 'On your turn. Attack a former partner the same turn for a Red Wedding (+2 per die), but you become an oathbreaker for 3 rounds.' }}</span>
             </div>
           </section>
           <h3>The maester's record</h3>

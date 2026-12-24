@@ -70,7 +70,7 @@ public class ThronesGameController {
         // There is no round limit any more, and the server always plays the Dead.
         Room room = game.create(generateCode(), name, SeatSessions.hash(secret), miles, 0, true, Instant.now().toString());
         room.chatMode = ChatService.mode(request.chatMode());
-        room.rulesVersion = 1;
+        room.rulesVersion = 2;
         save(room);
         SeatSessions.issue(http, response, API_PATH, room.code, SeatSessions.HOST_SEAT, secret);
         return view(room, SeatSessions.HOST_SEAT);
@@ -380,6 +380,12 @@ public class ThronesGameController {
     // Invitations can be sent and answered at any time, even while a bot is taking its turn, so
     // they run under that game's lock (not one transaction): the load and the save can't
     // interleave with a bot's.
+    @PostMapping("/{code}/truce")
+    @Transactional
+    public ThronesView truce(@PathVariable String code, @RequestBody CoalitionRequest request, HttpServletRequest http) {
+        return act(code, http, (room, house) -> game.truce(room, house, request.houseId(), request.accept()), false);
+    }
+
     @PostMapping("/{code}/coalitions/invite")
     public ThronesView invite(@PathVariable String code, @RequestBody CoalitionRequest request, HttpServletRequest http) {
         return BotScheduler.withLock(code.toUpperCase(Locale.ROOT), () -> act(code, http, (room, house) ->
@@ -513,7 +519,7 @@ public class ThronesGameController {
             own == null || !started ? 0 : game.recruitCost(room, own),
             map.places().stream().map(place -> new PlaceView(place.name(), place.kind(), place.x(), place.y(),
                 place.region())).toList(), room.chatMode == null ? ChatService.TEXT : room.chatMode, room.rulesVersion,
-            own == null ? null : room.access.stops.get(own.id));
+            own == null ? null : room.access.stops.get(own.id), room.truces.stream().filter(p -> p.through() == 0 || p.through() >= room.round).toList());
     }
 
     // ------------------------------------------------------------------ table talk (ChatService)
@@ -643,6 +649,6 @@ public class ThronesGameController {
                        List<CoalitionView> coalitions, List<InviteView> invites, FateView fate, int totalCastles,
                        boolean wallBreached, boolean iceDragon, List<String> winners,
                        String winnerText, List<String> events, BattleLog lastBattle, List<double[]> wall,
-                       List<String> turnOrder, int recruitCost, List<PlaceView> places, String chatMode, int rulesVersion, GameAccess.Stop stop) {}
+                       List<String> turnOrder, int recruitCost, List<PlaceView> places, String chatMode, int rulesVersion, GameAccess.Stop stop, List<ThronesState.Truce> truces) {}
     record PlaceView(String name, String kind, double x, double y, String region) {}
 }
