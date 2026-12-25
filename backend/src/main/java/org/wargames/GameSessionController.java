@@ -152,6 +152,7 @@ public class GameSessionController {
             Place place = findPlace(mapPlaces, template.placeName);
             room.objectives.add(template.copyAt(place.getX(), place.getY()));
         }
+        useReplenishing(room);
         Place mountDoom = findPlace(mapPlaces, "Mount Doom");
         room.mountDoomX = mountDoom.getX();
         room.mountDoomY = mountDoom.getY();
@@ -1129,8 +1130,12 @@ public class GameSessionController {
         log.open = attack.tactic.pressable() && !Battle.ends(clash, sides.attack(), sides.defense());
         if (!log.open) finishAttack(room);
         if (clash.defenderFell()) {
-            if (city != null) city.owner = attacker.team;
-            else applyLoss(room, defender);
+            if (city != null) {
+                city.owner = attacker.team;
+                if (room.replenish && attacker.units > 0) room.hold = new Reinforcements.Hold(attacker.id, city.id);
+            } else {
+                applyLoss(room, defender);
+            }
         }
         if (clash.attackerFell()) applyLoss(room, attacker);
         checkVictory(room);
@@ -1476,10 +1481,11 @@ public class GameSessionController {
 
     /** After an attack: keep the turn valid if the attacker fell, else end it when nothing is left to do. */
     static void finishAction(Room room, Party attacker) {
-        if (room.winner != null || room.attack != null) return;
+        if (room.winner != null || room.attack != null || room.hold != null) return;
         if (room.turnIndex >= turnOrder(room).size()) {
+            // The turn that ended was the fallen attacker's, not that of the party now last in order.
             room.turnIndex = turnOrder(room).size() - 1;
-            advanceTurn(room);
+            nextTurn(room);
             return;
         }
         // A fallen attacker's turn is over: the next in line now starts theirs.
@@ -1757,7 +1763,7 @@ public class GameSessionController {
     }
 
     static void advanceIfNoActions(Room room) {
-        if (room.winner != null || room.attack != null) return;
+        if (room.winner != null || room.attack != null || room.hold != null) return;
         Party active = currentTurnParty(room);
         // Waiting for an order only on beacon tiles would give away a hidden party's destination.
         if (active.trouble != null || (room.rulesVersion >= 2 && active.hidden) || available(room,active) != null) return;
@@ -1778,8 +1784,15 @@ public class GameSessionController {
                 && sameLocation(party.x, party.y, objective.x, objective.y));
     }
 
+    /** Ends the active party's turn, which regroups if it can, and starts the next one. */
     static void advanceTurn(Room room) {
         finishAttack(room);
+        room.hold = null;
+        regroup(room, currentTurnParty(room));
+        nextTurn(room);
+    }
+
+    private static void nextTurn(Room room) {
         List<Party> order = turnOrder(room);
         if (room.turnIndex + 1 < order.size()) {
             room.turnIndex += 1;
@@ -1809,7 +1822,83 @@ public class GameSessionController {
         // Carrying the Ring wears on its bearer: the burden grows each round.
         addBurden(room, 1);
         room.events.add("Round " + room.round + " begins. " + currentTurnParty(room).name + " acts first.");
+        regrowGarrisons(room);
         onTurnStart(room);
+    }
+
+    // ------------------------------------------------------------------ replenishing armies (see Reinforcements)
+
+    /** New games: armies and garrisons of twice the size, which can win units back. */
+    static void useReplenishing(Room room) {
+        room.replenish = true;
+        for (Party party : room.parties) party.units = party.initialUnits *= 2;
+        for (Objective city : room.objectives) city.units = city.initialUnits *= 2;
+    }
+
+    /**
+     * The units a party wins back if its turn ends now: at a stronghold its side holds, after no attack.
+     * Only an enemy its side can see there prevents it, so a hidden one is never given away.
+     */
+    static int regrouping(Room room, Party party) {
+        if (!room.replenish || !party.alive || party.attacked || friendlyStronghold(room, party) == null) return 0;
+        boolean watched = room.parties.stream().anyMatch(enemy -> enemy.alive && !enemy.hidden && !enemy.team.equals(party.team)
+            && sameLocation(party.x, party.y, enemy.x, enemy.y));
+        return watched ? 0 : Reinforcements.regroup(party.units, party.initialUnits);
+    }
+
+    private static Objective friendlyStronghold(Room room, Party party) {
+        return room.objectives.stream().filter(city -> city.owner.equals(party.team)
+            && sameLocation(party.x, party.y, city.x, city.y)).findFirst().orElse(null);
+    }
+
+    private static void regroup(Room room, Party party) {
+        int back = regrouping(room, party);
+        if (back == 0) return;
+        party.units += back;
+        // Everyone reads the events, so a hidden party regroups in silence.
+        if (!party.hidden) {
+            room.events.add(party.name + " regrouped at " + friendlyStronghold(room, party).name + " and won back " + units(back) + ".");
+        }
+    }
+
+    /** Every second round, each garrison below its starting size wins back a unit for whoever holds it. */
+    private static void regrowGarrisons(Room room) {
+        if (!room.replenish || room.round % Reinforcements.GARRISON_ROUNDS != 1) return;
+        List<Objective> grown = room.objectives.stream().filter(city -> city.units < city.initialUnits).toList();
+        if (grown.isEmpty()) return;
+        grown.forEach(city -> city.units += 1);
+        room.events.add("Garrisons win back 1 unit: " + String.join(", ", grown.stream().map(city -> city.name).toList()) + ".");
+    }
+
+    /** The captor of a stronghold leaves some of its units, or none, to hold it. */
+    static void applyHold(Room room, Party party, int count) {
+        if (room.hold == null || !room.hold.holderId.equals(party.id)) throw conflict("There is no captured stronghold to hold.");
+        if (count < 0 || count > party.units) throw badRequest("Leave between 0 and " + party.units + " units.");
+        Objective city = objectiveById(room, room.hold.castleId);
+        room.hold = null;
+        if (count > 0) {
+            party.units -= count;
+            city.units += count;
+            room.events.add(party.name + " left " + units(count) + " to hold " + city.name + ".");
+        }
+        finishAction(room, party);
+    }
+
+    record HoldRequest(String characterId, int units) {}
+
+    @PostMapping("/{code}/hold")
+    @Transactional
+    public GameView hold(@PathVariable String code, HttpServletRequest http, @RequestBody HoldRequest request) {
+        Room room = requireActiveGame(code);
+        String seat = authenticate(room, http);
+        applyHold(room, activeParty(room, seat, request.characterId()), request.units());
+        save(room);
+        return view(room, seat);
+    }
+
+    private static Reinforcements.HoldView holdView(Room room, Party party) {
+        if (party == null || room.hold == null || !room.hold.holderId.equals(party.id)) return null;
+        return new Reinforcements.HoldView(room.hold.castleId, objectiveById(room, room.hold.castleId).name, party.units);
     }
 
     private Room requireActiveGame(String code) {
@@ -1989,7 +2078,9 @@ public class GameSessionController {
             ownParty == null ? null : room.access.stops.get(ownParty.id), room.clock.view(seat),
             beacons(room), ownParty != null && ownParty.forced, room.riskBattles,
             ownParty != null && ownParty == active && room.winner == null ? attackOptions(room, ownParty) : List.of(),
-            room.winner == null ? pressView(room, ownParty) : null);
+            room.winner == null ? pressView(room, ownParty) : null, room.replenish,
+            ownParty != null && ownParty == active && room.winner == null ? regrouping(room, ownParty) : 0,
+            room.winner == null ? holdView(room, ownParty) : null);
     }
 
     /** A leader's ability; with a party, also whether it has been used or readied. */
@@ -2224,7 +2315,8 @@ public class GameSessionController {
                             double mountDoomX, double mountDoomY, double mountDoomReach,
                             BattleLog lastBattle, String chatMode, int corruption, int burdenMax,
                             EyeAlert eyeAlert, List<ChronicleView> chronicle, List<HeroView> heroes, int rulesVersion, GameAccess.Stop stop, TurnClock.View clock, List<Beacon> beacons, boolean forced,
-                            boolean riskBattles, List<AttackOption> attackOptions, PressView press) {}
+                            boolean riskBattles, List<AttackOption> attackOptions, PressView press,
+                            boolean replenish, int regroup, Reinforcements.HoldView hold) {}
 
     // ignoreUnknown keeps rooms saved with the retired ringInterceptionDefenderId field loadable.
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -2234,6 +2326,10 @@ public class GameSessionController {
         public boolean riskBattles;
         /** The attack its attacker may still press; null when there is none. */
         public Battle.Attack attack;
+        /** Bigger armies and garrisons that win units back (see Reinforcements). Older games keep theirs. */
+        public boolean replenish;
+        /** A stronghold just captured, where the captor may still leave units; null when there is none. */
+        public Reinforcements.Hold hold;
         /** Clashes rolled since this game was loaded, which no screen has shown yet. */
         transient int freshClashes;
         public java.util.Map<String,String> signals = new java.util.HashMap<>();

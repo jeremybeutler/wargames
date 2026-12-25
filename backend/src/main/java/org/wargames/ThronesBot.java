@@ -81,6 +81,7 @@ final class ThronesBot {
 
     private void play() {
         try {
+            leaveGarrison();
             spend();
             if (attackHere()) {
                 finish();
@@ -168,6 +169,14 @@ final class ThronesBot {
             if (!lastBlow && odds < (hard ? 0.45 : threshold())) return;
             act(() -> game.press(room, bot));
         }
+        leaveGarrison();
+    }
+
+    /** Leaves part of the army to hold a castle it has just taken. */
+    private void leaveGarrison() {
+        if (myTurn() && room.hold != null && room.hold.holderId.equals(bot.id)) {
+            act(() -> game.hold(room, bot, Reinforcements.botLeaves(bot.units)));
+        }
     }
 
     private double threshold() {
@@ -206,6 +215,8 @@ final class ThronesBot {
                     return new double[]{c.x,c.y};
             }
         }
+        double[] refuge = refuge();
+        if (refuge != null) return refuge;
         List<Goal> goals = new ArrayList<>();
         boolean canCrossWater = WesterosRoutes.enabled(room) || !bot.dragons.isEmpty() || "greyjoy".equals(bot.id);
         for (Castle castle : room.castles) {
@@ -239,6 +250,21 @@ final class ThronesBot {
                 .orElse(null);
         }
         return best == null ? null : new double[] {best.x(), best.y()};
+    }
+
+    /**
+     * Where a worn-down army goes to regroup, or null while it can fight on. A hard bot falls back at half
+     * strength, an easy one with no units left. Once there, either stays until it is whole.
+     */
+    private double[] refuge() {
+        if (!room.replenish || bot.units >= bot.initialUnits) return null;
+        if (game.regrouping(room, bot) > 0) return new double[] {bot.x, bot.y};
+        if (bot.units > (hard ? bot.initialUnits / 2 : 0)) return null;
+        return room.castles.stream().filter(castle -> game.friendly(room, bot.id, castle.owner) && room.houses.stream()
+                .noneMatch(enemy -> enemy.alive && !enemy.hidden && enemy != bot && !game.allied(room, bot.id, enemy.id)
+                    && ThronesGame.castleAt(room, enemy.x, enemy.y) == castle))
+            .min(Comparator.comparingDouble(castle -> ThronesMap.distance(bot.x, bot.y, castle.x, castle.y)))
+            .map(castle -> new double[] {castle.x, castle.y}).orElse(null);
     }
 
     /** With no fight worth taking, back to the closest castle of its own, where gold becomes troops. */

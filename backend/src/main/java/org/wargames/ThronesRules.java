@@ -110,6 +110,14 @@ final class ThronesRules {
         return "seat".equals(kind) || "city".equals(kind) ? 4 : 3;
     }
 
+    /** Winterfell stands closest to the Dead, so its walls start with this many more than other seats. They can't march out. */
+    static final int WINTERFELL_EXTRA = 2;
+
+    /** Where armies replenish (see Reinforcements): 4 at a house's own seat, and 1 more than of old at castles nobody holds. */
+    static int startingGarrison(String name, String kind, boolean held) {
+        return (held ? 4 : neutralGarrison(name, kind) + 1) + ("Winterfell".equals(name) ? WINTERFELL_EXTRA : 0);
+    }
+
     static int neutralGarrison(String name, String kind) {
         Integer fixed = GARRISONS.get(name);
         if (fixed != null) return fixed;

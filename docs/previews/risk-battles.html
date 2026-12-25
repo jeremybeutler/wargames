@@ -133,15 +133,18 @@ const TOWER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h3v2h3V3
 // a/d: the proposed bonuses. ta/td: the same thing under today's rules.
 const GAMES = {
   ring: { name: 'War of the Ring', map: 'risk-middle-earth.webp', scenes: [
-    { tab: 'Saruman at Edoras', where: 'The siege of Edoras', you: ['Saruman', 'saruman', '#d8643f', 'Uruk-hai'], foe: ['Edoras', '', '#6fb3a2', 'Garrison'], attack: 3, defense: 2,
+    { tab: 'Saruman at Edoras', where: 'The siege of Edoras', you: ['Saruman', 'saruman', '#d8643f', 'Uruk-hai'], foe: ['Edoras', '', '#6fb3a2', 'Garrison'], attack: 6, defense: 4,
       power: { name: 'The Voice of Saruman', text: 'Once a game: −2 on their highest die for this attack.', d: { bonus: -2 }, td: { fewer: 2 } } },
-    { tab: 'Théoden meets Saruman', where: 'Battle in the Gap of Rohan', army: true, you: ['Théoden', 'theoden', '#6fb3a2', 'Riders of Rohan'], foe: ['Saruman', 'saruman', '#d8643f', 'Uruk-hai'], attack: 3, defense: 3,
+    { tab: 'Théoden meets Saruman', where: 'Battle in the Gap of Rohan', army: true, you: ['Théoden', 'theoden', '#6fb3a2', 'Riders of Rohan'], foe: ['Saruman', 'saruman', '#d8643f', 'Uruk-hai'], attack: 6, defense: 6,
       power: { name: 'Forth Eorlingas!', text: 'Once a game: +2 on your highest die for this attack.', a: { bonus: 2 }, ta: { each: 2 } } },
-    { tab: 'Aragorn at Isengard', where: 'The siege of Isengard', you: ['Aragorn', 'aragorn', '#6fb3a2', 'Fellowship'], foe: ['Isengard', '', '#d8643f', 'Garrison'], attack: 4, defense: 2,
+    { tab: 'Aragorn at Isengard', where: 'The siege of Isengard', you: ['Aragorn', 'aragorn', '#6fb3a2', 'Fellowship'], foe: ['Isengard', '', '#d8643f', 'Garrison'], attack: 8, defense: 4,
       power: { name: 'Army of the Dead', text: 'Once a game: 3 extra dice for this attack. Keep your best three.', a: { extra: 3 }, ta: { extra: 3 } } },
     { tab: 'Khamûl finds Frodo', where: 'Battle near Weathertop', army: true, ring: true, note: 'Hunter of the Ring: +2 on your highest die', a: { bonus: 2 }, d: { spared: true }, ta: { each: 2 },
-      you: ['Khamûl', 'khamul', '#d8643f', 'Easterlings'], foe: ['Frodo', 'frodo', '#6fb3a2', 'Hobbits'], attack: 2, defense: 2 },
+      you: ['Khamûl', 'khamul', '#d8643f', 'Easterlings'], foe: ['Frodo', 'frodo', '#6fb3a2', 'Hobbits'], attack: 4, defense: 4 },
   ], changes: [
+    ['Starting armies and garrisons', 'Armies of 2 to 4 units, garrisons of 1 to 3', 'Twice as many of both'],
+    ['Winning units back', 'Almost never. Garrisons never regrow', 'End a turn on a stronghold your side holds, without attacking, to win back 2 units, up to your starting size. Garrisons win back 1 every second round'],
+    ['Capturing a stronghold', 'It stands empty', 'Choose how many of your units stay to hold it'],
     ['Théoden, Forth Eorlingas!', '+2 on every die', '+2 on the highest die, for the whole attack'],
     ['Aragorn, Army of the Dead', '3 extra dice', '3 extra dice for the whole attack, keep the best three'],
     ['Saruman, The Voice', 'The defender rolls 2 fewer dice', '−2 on the defender’s highest die, for the whole attack'],
@@ -160,14 +163,20 @@ const GAMES = {
     ['Attacking the Ring-bearer', 'One attack a turn', 'Pressed like any other, but the attack that takes the last unit can’t also take their life'],
   ], same: 'Everyone else’s abilities stay as they are. Bonuses add up, but never past 2 either way.' },
   throne: { name: 'The Iron Throne', map: 'risk-westeros.webp', scenes: [
-    { tab: 'Ned at Riverrun', where: 'The siege of Riverrun', you: ['Ned Stark', 'thrones/ned-stark', '#a9b8c2', 'House Stark'], foe: ['Riverrun', '', '#8b877b', 'Garrison'], attack: 3, defense: 2 },
-    { tab: 'Daenerys at King’s Landing', where: 'The siege of King’s Landing', you: ['Daenerys', 'thrones/daenerys-targaryen', '#e0473a', 'House Targaryen'], foe: ['King’s Landing', '', '#8b877b', 'Garrison'], attack: 3, defense: 3,
+    { tab: 'Ned at Riverrun', where: 'The siege of Riverrun', you: ['Ned Stark', 'thrones/ned-stark', '#a9b8c2', 'House Stark'], foe: ['Riverrun', '', '#8b877b', 'Garrison'], attack: 6, defense: 3 },
+    { tab: 'Daenerys at King’s Landing', where: 'The siege of King’s Landing', you: ['Daenerys', 'thrones/daenerys-targaryen', '#e0473a', 'House Targaryen'], foe: ['King’s Landing', '', '#8b877b', 'Garrison'], attack: 4, defense: 3,
       power: { name: 'Bring Drogon', keep: true, text: '1 extra die, keep your best three. When a clash goes your way, dragonfire burns 1 more.', a: { extra: 1, toll: 1 }, ta: { extra: 2, toll: 1 } } },
     { tab: 'Tywin at the Eyrie', where: 'The siege of the Eyrie', note: 'The Moon Door: a clash that goes against you costs 1 more', d: { toll: 1 }, td: { toll: 1 },
-      you: ['Tywin', 'thrones/tywin-lannister', '#d04a3f', 'House Lannister'], foe: ['The Eyrie', '', '#8b877b', 'Garrison'], attack: 4, defense: 2 },
+      you: ['Tywin', 'thrones/tywin-lannister', '#d04a3f', 'House Lannister'], foe: ['The Eyrie', '', '#8b877b', 'Garrison'], attack: 6, defense: 3 },
     { tab: 'Tywin meets Ned', where: 'Battle in the North', army: true, note: 'Winter Is Coming: Starks get +1 on their highest die in the North', d: { bonus: 1 }, td: { each: 1 },
-      you: ['Tywin', 'thrones/tywin-lannister', '#d04a3f', 'House Lannister'], foe: ['Ned Stark', 'thrones/ned-stark', '#a9b8c2', 'House Stark'], attack: 4, defense: 3 },
+      you: ['Tywin', 'thrones/tywin-lannister', '#d04a3f', 'House Lannister'], foe: ['Ned Stark', 'thrones/ned-stark', '#a9b8c2', 'House Stark'], attack: 6, defense: 6 },
   ], changes: [
+    ['Starting armies', '2 or 3 units', 'Twice as many, the Dead’s too'],
+    ['Garrisons', '2 at a house’s own seat, 1 or 2 at unclaimed castles', '4 at a house’s own seat, 2 or 3 at unclaimed castles'],
+    ['Winterfell, nearest the Dead', 'Like any other seat', 'Always 2 more defenders than other great seats'],
+    ['Winning units back', 'Raise 2 a turn with gold', 'Gold as before. Or end a turn at a castle your side holds, without attacking, to win back 2 units, up to your starting size'],
+    ['Capturing a castle', 'It stands empty', 'Choose how many of your units stay to hold it'],
+    ['Reaving', 'Takes a coastal castle with 1 defender or none', '2 defenders or fewer'],
     ['Dragons', '2 extra dice each. In a siege, burn 1 more unit', '1 extra die each, keep the best. In a siege, a clash you win burns 1 more'],
     ['Ice dragon', '2 extra dice for the Night King', '1 extra die, keep the best'],
     ['Dothraki Screamers', 'Attack twice, +1 on every die', 'Attack twice, +1 on the highest die'],
@@ -182,7 +191,7 @@ const GAMES = {
     ['The Dead rising', '+1 unit for each battle won', '+1 unit for each attack in which they lose fewer units, not each clash'],
     ['Trouble on the road', '1 fewer die in the next battle', '−1 on the highest die in the next battle'],
     ['Pressing a siege', 'One more attack for 2 gold', 'Free, so the gold cost goes away'],
-  ], same: 'Wildfire, Shadow Assassin, the Viper’s Duel and Reaving stay as they are. Bonuses add up, but never past 2 either way.' },
+  ], same: 'Wildfire, Shadow Assassin and the Viper’s Duel stay as they are. Bonuses add up, but never past 2 either way.' },
 }
 const TACTICS = {
   assault: { name: 'Assault', text: 'No bonus, no extra risk' },
@@ -245,7 +254,7 @@ function end(text) { G.phase = 'over'; G.spent = true; G.say = text }
 async function pressOn() { do await strike(true); while (G.phase === 'press' && (await wait(420), G.phase === 'press')) }
 const ACTS = {
   strike: () => strike(), all: pressOn, again: () => reset(true),
-  stop: () => { end('You pull back in good order. The units you lost stay lost.'); render() },
+  stop: () => { end('You pull back in good order. End a later turn at a castle your side holds to win units back.'); render() },
   next: () => { Object.assign(G, { phase: 'ready', turn: G.turn + 1, clash: 0, last: null, say: '' }); render() },
 }
 

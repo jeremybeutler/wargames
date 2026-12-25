@@ -8,6 +8,8 @@ const props = defineProps({
   fires: Boolean,
   /** The game has Risk-style battles. */
   risk: Boolean,
+  /** Armies win units back and captors can leave some behind. */
+  replenish: Boolean,
 })
 const emit = defineEmits(['close', 'rules'])
 
@@ -65,6 +67,10 @@ const STEPS = computed(() => {
       tip: 'Charge for +1 on your highest die (risky), Flank for an extra die when a teammate is close, or Probe for one safe clash.' }
     steps[4] = { ...steps[4], text: 'Press until a stronghold\'s walls stand empty, then win once more to take it. Strongholds are where the Shadow\'s victory is counted.' }
     steps[5] = { ...steps[5], text: `${steps[5].text} An attack that takes the Ring-bearer's last unit can't also take their life.` }
+  }
+  if (props.replenish) {
+    steps[1] = { ...steps[1], tip: 'Running low? End a turn on a stronghold your side holds, without attacking, to win back 2 units.' }
+    steps[4] = { ...steps[4], tip: 'Choose how many units stay to hold what you take. Garrisons win back a unit every second round.' }
   }
   if (!props.fires) return steps
   if (!props.risk) steps[3] = { ...steps[3], text: 'After a normal march, attack an enemy or stronghold at your destination. Roll a die per unit. The defender wins ties. The loser loses one unit.' }

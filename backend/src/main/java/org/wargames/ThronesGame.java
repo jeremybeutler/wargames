@@ -144,7 +144,8 @@ final class ThronesGame {
             House owner = room.houses.stream().filter(house -> house.alive && house.seat.equals(place.name()))
                 .findFirst().orElse(null);
             castle.owner = owner == null ? ThronesRules.NEUTRAL : owner.id;
-            castle.units = owner == null ? ThronesRules.neutralGarrison(place.name(), place.kind()) : 2;
+            castle.units = room.replenish ? ThronesRules.startingGarrison(place.name(), place.kind(), owner != null)
+                : owner == null ? ThronesRules.neutralGarrison(place.name(), place.kind()) : 2;
             castle.initialUnits = castle.units;
             room.castles.add(castle);
         }
@@ -647,6 +648,7 @@ final class ThronesGame {
     private String capture(Room room, House attacker, Castle castle) {
         String previous = castle.owner;
         castle.owner = attacker.id;
+        offerHold(room, attacker, castle);
         String outcome = attacker.name + " captured " + castle.name + "!";
         if (ThronesRules.WALL_CASTLES.contains(castle.name) && ThronesRules.isDead(attacker.id)) {
             room.wallBreached = true;
@@ -939,9 +941,14 @@ final class ThronesGame {
         return 0;
     }
 
+    /** How far an army of the Dead can grow in the Kingsroad game; twice as far when every army starts twice the size. */
+    private static int deadLimit(Room room) {
+        return room.replenish ? 2 * DEAD_LIMIT : DEAD_LIMIT;
+    }
+
     private void armyOfTheDead(Room room, House winner) {
         if (winner != null && winner.alive && ThronesRules.isDead(winner.id)) {
-            if (WesterosRoutes.enabled(room) && winner.units >= DEAD_LIMIT) return;
+            if (WesterosRoutes.enabled(room) && winner.units >= deadLimit(room)) return;
             winner.units += 1;
             room.events.add("The fallen rise: the Army of the Dead grows to " + winner.units + ".");
         }
@@ -982,7 +989,7 @@ final class ThronesGame {
                 ThronesMap.Place home = map.place(ThronesRules.DEAD_HOME);
                 house.x = home.x();
                 house.y = home.y();
-                house.units = 3;
+                house.units = room.replenish ? house.initialUnits : 3;
                 house.wallFrom = 0;
                 room.events.add("The Night King cannot be slain without dragonglass, dragonfire or Valyrian steel. "
                     + "He withdraws to the Lands of Always Winter.");
@@ -1014,7 +1021,7 @@ final class ThronesGame {
         room.events.add("The realm rejoices: " + killer.name + " gains 6 gold and every living house gains 2 units.");
     }
 
-    /** The leader dies. The next heir takes over: in place, or rising at the house's seat with 1 unit. */
+    /** The leader dies. The next heir takes over: in place, or rising at the house's seat with 1 unit (2 where armies replenish). */
     void succession(Room room, House house, boolean inPlace) {
         String fallen = house.leader;
         house.heirIndex += 1;
@@ -1037,7 +1044,7 @@ final class ThronesGame {
             }
             house.x = home.x;
             house.y = home.y;
-            house.units = 1;
+            house.units = room.replenish ? 2 : 1;
             house.wallFrom = 0;
             house.terrain = terrainAt(room, house.x, house.y, house.id);
             reveal(room, house);
@@ -1345,9 +1352,10 @@ final class ThronesGame {
                 Castle castle = castleAt(room, house.x, house.y);
                 if (castle == null || peaceful(room, house.id, castle.owner) || friendly(room, house.id, castle.owner)) throw new RuleException("Stand at a castle to reave.");
                 if (!(castle.port || map.nearWater(castle.x, castle.y, 2.0))) throw new RuleException("Only coastal castles can be reaved.");
-                if (castle.units > 1) throw new RuleException(castle.name + " is too well defended to reave.");
+                if (castle.units > (room.replenish ? 2 : 1)) throw new RuleException(castle.name + " is too well defended to reave.");
                 if (!enemiesAt(room, house).isEmpty()) throw new RuleException("An army defends " + castle.name + ".");
                 castle.owner = house.id;
+                offerHold(room, house, castle);
                 room.events.add("What is dead may never die! The ironborn reaved " + castle.name + ".");
             }
             case "tyrell" -> throw new RuleException("Offer a Royal Wedding from the Houses panel.");
@@ -1403,17 +1411,24 @@ final class ThronesGame {
         if (actor.alive) return;
         List<House> order = turnOrder(room);
         if (room.turnIndex >= order.size()) {
+            // The turn that ended was the fallen house's, not that of the house now last in order.
             room.turnIndex = order.size() - 1;
-            advanceTurn(room);
+            nextTurn(room);
         } else {
             beginTurn(room);
             runComputerTurns(room);
         }
     }
 
+    /** Ends the active house's turn, which regroups if it can, and starts the next one. */
     void advanceTurn(Room room) {
         finishAttack(room);
         if (!room.winners.isEmpty()) return;
+        regroup(room, current(room));
+        nextTurn(room);
+    }
+
+    private void nextTurn(Room room) {
         List<House> order = turnOrder(room);
         if (room.turnIndex + 1 < order.size()) {
             room.turnIndex += 1;
@@ -1450,6 +1465,7 @@ final class ThronesGame {
 
     void beginTurn(Room room) {
         finishAttack(room);
+        room.hold = null;
         House house = current(room);
         house.fell = false;
         house.moved = false;
@@ -1492,7 +1508,7 @@ final class ThronesGame {
             if (!castle.owner.equals(house.id) || ThronesRules.isDead(house.id)) continue;
             castle.heldTurns += 1;
             if (castle.heldTurns % ThronesRules.MUSTER_EVERY_TURNS == 0
-                    && castle.units < ThronesRules.musterCap(castle.name, castle.kind)) {
+                    && castle.units < musterCap(room, castle)) {
                 castle.units += 1;
                 mustered += 1;
             }
@@ -1500,6 +1516,65 @@ final class ThronesGame {
         if (mustered > 0) {
             room.events.add(house.name + "'s castles mustered " + mustered + (mustered == 1 ? " new levy." : " new levies."));
         }
+    }
+
+    // ------------------------------------------------------------------ replenishing armies (see Reinforcements)
+
+    /** New games, before they start: armies of twice the size, the Dead's too, that can win units back. */
+    void useReplenishing(Room room) {
+        room.replenish = true;
+        for (House house : room.houses) house.units = house.initialUnits *= 2;
+    }
+
+    /** The most garrison a castle musters by itself, and never less than it started with. */
+    static int musterCap(Room room, Castle castle) {
+        int cap = ThronesRules.musterCap(castle.name, castle.kind);
+        return room.replenish ? Math.max(cap, castle.initialUnits) : cap;
+    }
+
+    /**
+     * The units a house wins back if its turn ends now: at a castle it or an ally holds, after no attack.
+     * Only an enemy it can see there prevents it, so a hidden one is never given away. The Dead grow by winning instead.
+     */
+    int regrouping(Room room, House house) {
+        if (!room.replenish || !house.alive || house.fell || house.attacked || ThronesRules.isDead(house.id)) return 0;
+        Castle castle = castleAt(room, house.x, house.y);
+        if (castle == null || !friendly(room, house.id, castle.owner)
+            || enemiesAt(room, house).stream().anyMatch(enemy -> !enemy.hidden)) return 0;
+        return Reinforcements.regroup(house.units, house.initialUnits);
+    }
+
+    private void regroup(Room room, House house) {
+        int back = regrouping(room, house);
+        if (back == 0) return;
+        house.units += back;
+        // Everyone reads the events, so a hidden army regroups in silence.
+        if (!house.hidden) {
+            room.events.add(house.leader + " regrouped at " + castleAt(room, house.x, house.y).name + " and won back " + units(back) + ".");
+        }
+    }
+
+    /** A captor with units to spare may leave some behind. The Dead the server plays never do. */
+    private static void offerHold(Room room, House captor, Castle castle) {
+        if (room.replenish && captor.units > 0 && !captor.ai) room.hold = new Reinforcements.Hold(captor.id, castle.id);
+    }
+
+    /** Leaves some of the army, or none, to hold the castle it has just captured. */
+    void hold(Room room, House house, int count) {
+        requireTurn(room, house);
+        if (room.hold == null || !room.hold.holderId.equals(house.id)) throw new RuleException("There is no captured castle to hold.");
+        if (count < 0 || count > house.units) throw new RuleException("Leave between 0 and " + house.units + " units.");
+        Castle castle = castleById(room, room.hold.castleId);
+        room.hold = null;
+        if (count == 0) return;
+        house.units -= count;
+        castle.units += count;
+        room.events.add(house.leader + " left " + units(count) + " to hold " + castle.name + ".");
+    }
+
+    Reinforcements.HoldView holdView(Room room, House house) {
+        if (house == null || room.hold == null || !room.hold.holderId.equals(house.id)) return null;
+        return new Reinforcements.HoldView(room.hold.castleId, castleById(room, room.hold.castleId).name, house.units);
     }
 
     void startRound(Room room) {
@@ -1521,7 +1596,7 @@ final class ThronesGame {
         if (room.round >= ThronesRules.DRAGON_HATCH_ROUND) hatchDragons(room);
         if (room.round >= 2) drawFate(room);
         if (WesterosRoutes.enabled(room)) {
-            for (House h : room.houses) if (ThronesRules.isDead(h.id)) h.units = Math.min(DEAD_LIMIT,h.units);
+            for (House h : room.houses) if (ThronesRules.isDead(h.id)) h.units = Math.min(deadLimit(room),h.units);
         }
         for (House house : room.houses) {
             if (house.alive && !house.onWay && house.visibleUntilRound < room.round) house.hidden = concealedIn(house.terrain);

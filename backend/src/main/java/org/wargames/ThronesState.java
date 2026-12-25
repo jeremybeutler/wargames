@@ -59,6 +59,10 @@ final class ThronesState {
         public boolean riskBattles;
         /** The attack its attacker may still press; null when there is none. */
         public Battle.Attack attack;
+        /** Bigger armies and garrisons that win units back (see Reinforcements). Older games keep theirs. */
+        public boolean replenish;
+        /** A castle just captured, where the captor may still leave units; null when there is none. */
+        public Reinforcements.Hold hold;
         /** Clashes rolled since this game was loaded, which no screen has shown yet. */
         transient int freshClashes;
         /** Bumped whenever a Fate card is drawn, so clients can show each new card once. */

@@ -6,6 +6,7 @@ export const HOUSES = {
     color: '#a9b8c2', ink: '#1d2a33', words: 'Winter Is Coming',
     passive: 'Winter Is Coming: snow costs no extra movement; +1 on every defense die in the North.',
     riskPassive: "Winter Is Coming: snow costs no extra movement; +1 on your highest die defending in the North.",
+    replenishPassive: "Winter Is Coming: snow costs no extra movement; +1 on your highest die defending in the North. Winterfell, nearest the Dead, starts with 2 more defenders than other seats.",
     power: 'The North Remembers: 3 bannermen join your army at a Northern castle you hold.',
   },
   lannister: {
@@ -31,6 +32,7 @@ export const HOUSES = {
     passive: 'What Is Dead May Never Die: sail from any coast to any coast at 30 miles a point. +1 per die raiding a coastal castle.',
     riskPassive: "What Is Dead May Never Die: sail from any coast to any coast at 30 miles a point. +1 on your highest die raiding a coastal castle.",
     power: 'Reaving: take the coastal castle you stand in, if its garrison is 1 or less, without a battle.',
+    replenishPower: 'Reaving: take the coastal castle you stand in, if its garrison is 2 or less, without a battle.',
   },
   tyrell: {
     color: '#3f7a3a', ink: '#f0d26a', words: 'Growing Strong',
@@ -51,10 +53,11 @@ export const HOUSES = {
   },
 }
 
-/** A house's passive or power, worded for the battles this game uses. */
-export function houseText(id, key, risk) {
+/** A house's passive or power, worded for the battles and army sizes this game uses. */
+export function houseText(id, key, game) {
   const data = HOUSES[id]
-  return (risk && data[key === 'power' ? 'riskPower' : 'riskPassive']) || data[key]
+  const kind = key === 'power' ? 'Power' : 'Passive'
+  return (game?.replenish && data[`replenish${kind}`]) || (game?.riskBattles && data[`risk${kind}`]) || data[key]
 }
 
 export const NEUTRAL_COLOR = '#7c7a72'

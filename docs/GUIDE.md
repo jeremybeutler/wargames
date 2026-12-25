@@ -101,9 +101,9 @@ The default page is the War of the Ring lobby. Choose **Host a game** on a lapto
 set a display name, map scale and player count, and share the generated game
 code or link. **6 players** is the classic game; **8 players** adds the
 expansion: the Elves (Free Peoples, from Lothlórien) and the Ringwraiths
-(Sauron's Forces, led by the Witch-king from Minas Morgul), each with 3 units
-and a home stronghold with a garrison of 2. Leaders start with 2 to 4 units
-(Frodo and Khamûl 2, Théoden and Saruman 3, Aragorn and Sauron 4).
+(Sauron's Forces, led by the Witch-king from Minas Morgul), each with 6 units
+and a home stronghold with a garrison of 4. Leaders start with 4 to 8 units
+(Frodo and Khamûl 4, Théoden and Saruman 6, Aragorn and Sauron 8).
 
 Each player's first campaign opens on a seven-page illustrated tutorial
 (`frontend/src/WotrTutorial.vue`), also behind **How to play** (**?** on phones).
@@ -174,9 +174,10 @@ Turn order is shuffled once when the campaign starts and kept every round.
 Map character and city icons tile when locations overlap; select an icon to
 toggle its information. To battle, move onto an enemy party or stronghold, then
 choose **Attack**; see [Battles](#battles) for the dice.
-Starting armies: Hobbits 2, Rohan 3, Fellowship 4, Easterlings 2, Uruk-hai 3, Orcs 4
-(expansion: Elves 3, Ringwraiths 3).
-Garrisons: The Shire 1, Rohan 2, Gondor 3, Rhûn 1, Barad-dûr 3, Isengard 2. They do not regrow.
+Starting armies: Hobbits 4, Rohan 6, Fellowship 8, Easterlings 4, Uruk-hai 6, Orcs 8
+(expansion: Elves 6, Ringwraiths 6).
+Garrisons: The Shire 2, Rohan 4, Gondor 6, Rhûn 2, Barad-dûr 6, Isengard 4. Armies and garrisons
+[win units back](#winning-units-back). Games from before that keep half these numbers, and nothing regrows.
 Mount Doom is a small area: a move that ends within 2.5% of the map width of it
 (30 miles on the default map) lands on the summit. Frodo can destroy the Ring on his turn
 there, including right after moving. Each opposing party on Mount Doom first
@@ -247,6 +248,30 @@ are in `Battle.java`). Try them on a page at `docs/previews/risk-battles.html`.
 
 Attack and press buttons show the exact chance to win the whole attack, worked out on the server.
 Every clash plays on all screens (`ClashScene.vue`) and can be skipped.
+
+### Winning units back
+
+New games in both campaigns start with bigger armies that can recover (`replenish` on the saved game;
+the shared numbers are in `Reinforcements.java`). Older games keep their sizes and rules.
+
+- **Regroup.** End your turn on a stronghold your side holds, without attacking and with no enemy in
+  sight there, and your army wins back up to 2 units, never past its starting size. In The Iron Throne
+  a partner's castle counts, and gold, Fate and house powers can still take an army past its start. The
+  End turn button says what you would win back. A hidden enemy doesn't block it, because refusing would
+  give it away, and a hidden army regroups without a word in the log.
+- **Garrisons.** In War of the Ring each wins back 1 unit every second round (from round 3), up to its
+  starting size, whoever holds it. In The Iron Throne they muster as before (see *Holdings grow*).
+- **Hold what you take.** Whoever captures a castle chooses how many units stay (`HoldCard.vue`). In
+  War of the Ring the turn waits for the answer. Ending the turn or running out of time leaves nobody.
+- **The Iron Throne's numbers.** Armies are twice the size, the Dead's too, and in the Kingsroad game
+  each army of the Dead can grow to 16. A house's own seat starts with 4 defenders and castles nobody
+  holds with 1 more than before. An heir who rises after a broken army has 2 units. Reaving takes a
+  castle of 2 or less.
+- **Winterfell** stands nearest the Dead, so it always starts with 2 more defenders than other great
+  seats: 6 under the Starks, 5 if nobody plays them. It is fair to rivals because garrisons can't march
+  out: the Stark army is no bigger than Lannister's, and other great seats muster up to 5 anyway.
+- **Bots** leave a third of the army, at most 2, in what they capture. Hard bots fall back to regroup at
+  half strength, easy ones with no units left.
 
 Games saved before this keep the old rules: one die per unit, the higher total wins, the loser loses
 one unit, bonuses count on every die, and the Iron Throne sells one more assault for 2 gold.
@@ -349,12 +374,12 @@ it; the button of that name opens it again, with a link to the full rules. In sh
 - **The goal.** At round end hold four of the nine great seats alone or six with your one ally. More seats breaks a tie. Equal sides play on. Older games still require every castle and allow larger coalitions. Being the last side standing
   (every house outside your coalition, and the Dead, destroyed) also wins. The
   Dead win if every living house falls, or if they hold every castle. Neutral
-  castles start with small garrisons (1, or 2 for great seats and cities) so the
+  castles start with small garrisons (2, or 3 for great seats and cities) so the
   map can be taken.
 - **Both new campaign modes use the Kingsroad.**
   - March once a turn from one named place to a linked one, by land or sea. No movement points, and no
     trouble on the road. Storms close sea routes. Greyjoy sails between southern ports; dragons fly two links.
-  - Each army of the Dead stops growing at 8 units.
+  - Each army of the Dead stops growing at 16 units (8 in older games).
   - **Only in Great Council mode**, the Council meets when round 12 ends. If nobody has won, it crowns the side missing the
     fewest great seats (of 4 alone, 6 for two allies), then the most castles per house, then the most gold
     per house. Earlier turn order breaks a final tie. The Council passes over oathbreakers unless every
@@ -364,7 +389,7 @@ it; the button of that name opens it again, with a link to the full rules. In sh
   castle you hold. The turn card shows the steps and lights the next one.
 - **Holdings grow** (`ThronesGame.growHoldings`). Each of a house's turns counts for
   every castle it holds: every second one musters a garrison unit (up to 5 at great
-  seats and King's Landing, 4 at seats and cities, 3 elsewhere), and from the third in
+  seats and King's Landing, 4 at seats and cities, 3 elsewhere, or its starting size if that is more), and from the third in
   a row the castle pays 1 more gold. A castle that changes hands starts again; the
   castle's map card shows how long it has been held and what comes next.
 - **Legacy movement** in games saved before named routes works as in War of the Ring, with snow, desert, rivers,

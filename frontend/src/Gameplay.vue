@@ -17,6 +17,7 @@ import WotrTutorial from './WotrTutorial.vue'
 import { forgetGame } from './lastGame'
 import ClashScene from './ClashScene.vue'
 import PressCard from './PressCard.vue'
+import HoldCard from './HoldCard.vue'
 import { FLANK_REACH, TACTICS, chanceLine, clashTracker, diceLine, usableTactic } from './tactics.js'
 import QRCode from 'qrcode'
 import TableTalk from './TableTalk.vue'
@@ -378,6 +379,11 @@ function attackDetail(target) {
 }
 /** The attack this player may press right now, once its last clash has played. */
 const pressing = computed(() => (isMyTurn.value && !game.value?.winner && !clash.value && game.value?.press) || null)
+/** A stronghold this player has just captured and may leave units in, once the battle has played. */
+const holding = computed(() => (isMyTurn.value && !game.value?.winner && !clash.value && game.value?.hold) || null)
+// Bigger armies that win units back (newer games); the server says how many the active player would.
+const replenish = computed(() => Boolean(game.value?.replenish))
+const endTurnLabel = computed(() => (game.value?.regroup ? `End turn · win back ${game.value.regroup}` : 'End turn'))
 const contactTargets = computed(() => {
   if (!ownParty.value || !isMyTurn.value) return []
   const defenders = visibleParties.value.filter(party =>
@@ -413,6 +419,8 @@ async function answerTrouble(pressOn) {
 
 /** A stronghold's garrison, e.g. "4 / 6"; older saved games have none. */
 function garrison(city) {
+  // Units left behind can take a garrison past its starting size.
+  if (city.units > city.initialUnits) return String(city.units)
   return `${city.units ?? 0} / ${city.initialUnits ?? 0}`
 }
 
@@ -1281,6 +1289,10 @@ async function stopAttack() {
   if (!error.value) closeClash()
 }
 
+async function leaveGarrison(units) {
+  if (ownParty.value) await submitAction('hold', { characterId: ownParty.value.id, units })
+}
+
 async function endTurn() {
   if (!ownParty.value) return
   await submitAction('end-turn', { characterId: ownParty.value.id })
@@ -2046,7 +2058,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <WotrTutorial v-if="tutorialOpen" :team="ownParty?.team || ''" :fires="game?.rulesVersion >= 2" :risk="risk" @close="closeTutorial"
+    <WotrTutorial v-if="tutorialOpen" :team="ownParty?.team || ''" :fires="game?.rulesVersion >= 2" :risk="risk" :replenish="replenish" @close="closeTutorial"
       @rules="closeTutorial(); rulesOpen = true" />
     <div v-if="rulesOpen" class="rules-backdrop" @click.self="rulesOpen = false">
       <section class="rules-sheet" role="dialog" aria-modal="true" aria-labelledby="rules-title">
@@ -2092,7 +2104,7 @@ onBeforeUnmount(() => {
           <li><b>The Ring-bearer</b> can lose an army to an attack but not their life as well. Once the last unit is gone the attack ends, and only a fresh attack can kill them.</li>
           <li><b>Bonuses</b> add to your highest die only, up to 2 either way. Extra dice are rolled too, and you keep your best.</li>
           <li><b>Tactics:</b> <b>Assault</b>: no change. <b>Charge</b>: +1, but a clash that goes against you costs 1 more unit (never your last); parties only. <b>Flank</b>: with a teammate's party close by, roll 1 extra die. <b>Probe</b>: one clash with one die, and no loss if it fails.</li>
-          <li>Defending on volcanic ground or Mount Doom is −1. Garrisons never regrow.</li>
+          <li>Defending on volcanic ground or Mount Doom is −1.<template v-if="!replenish"> Garrisons never regrow.</template></li>
         </ul>
         <ul v-else>
           <li><b>Tactics:</b> before you attack, pick how. <b>Assault</b>: no change. <b>Charge</b>: +1 on every die, but a failed charge costs 1 more unit (never your last); parties only, as walls break charges. <b>Flank</b>: with a teammate's party close by, the defender rolls 1 die fewer. <b>Probe</b>: −1 on every die, but a failed probe costs nothing.</li>
@@ -2101,6 +2113,14 @@ onBeforeUnmount(() => {
           <li>The higher total wins and ties go to the defender. The loser loses one unit. With none left, a leader falls or a stronghold is captured.</li>
           <li>Defending on volcanic ground or Mount Doom costs 1 from each die. Garrisons never regrow.</li>
         </ul>
+        <template v-if="replenish">
+          <h3>Winning units back</h3>
+          <ul>
+            <li><b>Regroup:</b> end your turn on a stronghold your side holds, without attacking and with no enemy in sight there. Your army wins back up to 2 units, but never more than it started with.</li>
+            <li><b>Garrisons</b> win back 1 unit every second round, up to their starting size.</li>
+            <li><b>Hold what you take:</b> when you capture a stronghold, choose how many of your units stay to defend it.</li>
+          </ul>
+        </template>
         <h3>The Ring</h3>
         <ul>
           <li>A move that ends within about {{ Math.round((game?.mapWidthMiles || 1200) * 0.025) }} miles of Mount Doom lands on the summit.</li>
@@ -2597,11 +2617,11 @@ onBeforeUnmount(() => {
                 </button>
                 <button v-else type="button" class="stronghold-icon" :class="ownerClass(marker.city.owner)"
                   :aria-expanded="selectedMarkerId === marker.key"
-                  :aria-label="`Show ${marker.city.name} information, garrison ${marker.city.units ?? 0} of ${marker.city.initialUnits ?? 0}`"
+                  :aria-label="`Show ${marker.city.name} information, garrison ${garrison(marker.city).replace(' / ', ' of ')}`"
                   @click.stop="toggleMapMarker(marker)">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><path class="keep" d="M2 19V8h3V5h2.5v3h2V3h1v5h2V5H15v3h3v11h-6v-4a2 2 0 0 0-4 0v4z" /></svg>
                   <span v-if="marker.city.initialUnits" class="garrison-pips" aria-hidden="true">
-                    <i v-for="pip in marker.city.initialUnits" :key="pip" :class="{ lost: pip > (marker.city.units ?? 0) }"></i>
+                    <i v-for="pip in Math.min(8, Math.max(marker.city.initialUnits, marker.city.units ?? 0))" :key="pip" :class="{ lost: pip > (marker.city.units ?? 0) }"></i>
                   </span>
                 </button>
                 <div v-if="selectedMarkerId === marker.key" class="map-marker-info">
@@ -2688,6 +2708,7 @@ onBeforeUnmount(() => {
             <BeaconOrders v-if="game.beacons?.length && isMyTurn && !ownTrouble && !ownParty.attacked && !movementMode"
               :game="game" :party="ownParty" :can-move="canMove" :busy="isSubmitting" @order="issueOrder" @target="aimBeacon" />
             <PressCard v-if="pressing" :press="pressing" :busy="isSubmitting" standalone @press="pressAttack" @stop="stopAttack" />
+            <HoldCard v-if="holding" :hold="holding" :busy="isSubmitting" @leave="leaveGarrison" />
             <TroubleCard v-if="ownTrouble" :trouble="ownTrouble" :busy="isSubmitting" @answer="answerTrouble" />
             <div v-else-if="isMyTurn && !game.winner" class="dock-actions">
               <template v-if="movementMode">
@@ -2712,7 +2733,7 @@ onBeforeUnmount(() => {
                   :disabled="isSubmitting" @click="wearRing">💍 Ring +{{ ringCost }}</button>
                 <button v-if="canRest" class="action-button" type="button"
                   :disabled="isSubmitting" @click="restRing">Rest −2</button>
-                <button class="action-button" type="button" :disabled="isSubmitting" @click="endTurn">End turn</button>
+                <button class="action-button" type="button" :disabled="isSubmitting" @click="endTurn">{{ endTurnLabel }}</button>
               </template>
             </div>
           </div>
@@ -2805,6 +2826,7 @@ onBeforeUnmount(() => {
                 :disabled="isSubmitting || !canDestroyRing" @click="destroyRing">🔥　Destroy the Ring</button>
             </section>
             <PressCard v-if="pressing" :press="pressing" :busy="isSubmitting" standalone @press="pressAttack" @stop="stopAttack" />
+            <HoldCard v-if="holding" :hold="holding" :busy="isSubmitting" @leave="leaveGarrison" />
             <TroubleCard v-if="ownTrouble" :trouble="ownTrouble" :busy="isSubmitting" @answer="answerTrouble" />
             <div v-else-if="isMyTurn" class="character-actions">
               <div v-if="movementMode && moveWays.length > 1" class="way-picker" role="group" aria-label="How to travel">
@@ -2852,8 +2874,9 @@ onBeforeUnmount(() => {
                   <span>{{ attackDetail(target) }}</span>
                 </button>
               </section>
-              <p v-else class="battle-hint">To battle, move onto an enemy party or stronghold. Then resolve the attack here.</p>
-              <button class="action-button" type="button" :disabled="isSubmitting" @click="endTurn">Ⅱ　End turn</button>
+              <p v-else-if="!holding" class="battle-hint">To battle, move onto an enemy party or stronghold. Then resolve the attack here.</p>
+              <p v-if="game.regroup" class="battle-hint">Your army can regroup: end your turn here without attacking.</p>
+              <button class="action-button" type="button" :disabled="isSubmitting" @click="endTurn">Ⅱ　{{ endTurnLabel }}</button>
             </div>
             <p v-else class="turn-notice">{{ ownParty.alive ? `Waiting for ${activeParty?.name || game.activeTeam}'s turn.` : 'This character has been defeated.' }}</p>
             <p v-if="ownParty.id === 'frodo'" class="ring-warning">If {{ ownParty.name }} falls in battle, Sauron captures the Ring. The Hobbits take losses first{{ risk ? ', and the attack that takes the last of them can’t also kill ' + ownParty.name : '' }}.</p>
@@ -3577,6 +3600,7 @@ onBeforeUnmount(() => {
 .battle-panel .attack-title, .attack-title { color: #ffc08f; font-family: var(--cine-title); letter-spacing: 2px; }
 .battle-explainer, .battle-hint { color: var(--cine-muted); }
 .battle-hint { border-color: var(--cine-line); background: rgba(10,9,12,.7); }
+.character-sidebar .hold-card, .character-sidebar .press-card { margin-bottom: 10px; }
 .battle-button { border-color: #b6502f; background: linear-gradient(180deg, #4a1c12, #2a0f0a); color: #ffe1d2; }
 .battle-button:hover:not(:disabled) { border-color: var(--cine-ember); box-shadow: 0 0 18px var(--cine-ember-glow); }
 .battle-button strong { font-family: var(--cine-title); letter-spacing: 1px; }

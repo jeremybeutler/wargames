@@ -57,8 +57,14 @@ Three original illustrated boards, attack or defense against a bot, six rotating
 
 ## Phase 6 · Risk-style battles, built
 
-Approved and built for new campaigns in both games. An attack can be pressed until a clash goes against the attacker. Jeremy's Ring-bearer rule: the army is pressed like any other, but the attack that takes the last unit can't also take the leader's life. Saved games keep the old battles (`riskBattles` is false for them). Rules and choices are in docs/GUIDE.md under Battles. Preview: docs/previews/risk-battles.html. Not built: reinforcements, garrison moves and leaving units in a captured castle.
+Approved and built for new campaigns in both games. An attack can be pressed until a clash goes against the attacker. Jeremy's Ring-bearer rule: the army is pressed like any other, but the attack that takes the last unit can't also take the leader's life. Saved games keep the old battles (`riskBattles` is false for them). Rules and choices are in docs/GUIDE.md under Battles. Preview: docs/previews/risk-battles.html. Not built: garrison moves.
 
 Changed from the earlier proposal, because exact odds showed problems: Flank adds an attack die and the Voice of Saruman gives −2 on the highest defence die (taking a defence die away lowered the chance to capture); extra dice are rolled and the best kept, so nobody uses more than three or two. When an attack ends changes the pace, not who wins in the end.
 
 209 backend tests pass, 37 of them new. 12 rule tests for the preview (scripts/risk-rules.test.mjs), including the published Risk odds. Both games played in the browser pane against a local test server: attack, press, stop, a page reload mid-attack, the Ring-bearer rule from both seats, a watcher's phone-sized screen and hard bots. The Playwright scripts (check-campaigns, check-mobile, check-alerts, check-trials, check-siege) were not run: playwright-core wasn't found on this computer. No physical phone or human play.
+
+## Phase 6 · Armies that recover, built
+
+Jeremy approved five changes for new games in both campaigns after playing the Risk battles: bigger starting armies and garrisons, regrouping at a friendly castle, War of the Ring garrisons that regrow, and leaving units in a captured castle. They also asked for a stronger Winterfell because the Dead are close, without being unfair. Rules and numbers are in docs/GUIDE.md under Winning units back. Saved games keep their sizes (`replenish` is false for them).
+
+Choices made while building: the Dead's growth cap doubles to 16, heirs rise with 2 units, and Reaving takes castles of 2 or less, because all three were set for armies half the size. Winterfell's extra 2 defenders can't leave, so the Starks' field army stays level with the Lannisters'. Exact odds of taking a seat within five turns, one attack a turn: a house army of 6 with no refill, 72% at an ordinary seat of 4, 46% at Sunspear (Martell bonus), 23% at Winterfell. A Dead host of 8 that keeps growing: 88%, 64% and 47%. No whole-game balance simulation was run.

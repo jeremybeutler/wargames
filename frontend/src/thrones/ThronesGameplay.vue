@@ -15,6 +15,7 @@ import CampaignChoice from '../CampaignChoice.vue'
 import TacticPicker from '../TacticPicker.vue'
 import ClashScene from '../ClashScene.vue'
 import PressCard from '../PressCard.vue'
+import HoldCard from '../HoldCard.vue'
 import { FLANK_REACH, TACTICS, chanceLine, clashTracker, diceLine, usableTactic, withTactic } from '../tactics.js'
 import { fromHere, march, pickWay, svgPoints, wildTrack } from '../march.js'
 import AudioMenu from '../AudioMenu.vue'
@@ -146,6 +147,11 @@ const clash = ref(null)
 const clashes = clashTracker()
 /** The attack this player may press right now, once its last clash has played. */
 const pressing = computed(() => (isMyTurn.value && !over.value && !clash.value && game.value?.press) || null)
+/** A castle this player has just captured and may leave units in, once the battle has played. */
+const holding = computed(() => (isMyTurn.value && !over.value && !clash.value && game.value?.hold) || null)
+// Bigger armies that win units back (newer games); the server says how many the active player would.
+const replenish = computed(() => Boolean(game.value?.replenish))
+const regroup = computed(() => (isMyTurn.value && game.value?.regroup) || 0)
 
 /** "3 dice" an army attacks with, dragons included. */
 function armyDice(item) {
@@ -235,7 +241,7 @@ const canRecruit = computed(() => isMyTurn.value && castleHere.value?.owner === 
 /** Where the player is in their turn: move, fight, raise troops, or nothing left but to end it. */
 const step = computed(() => {
   if (!isMyTurn.value) return ''
-  if (attackTargets.value.length || pressing.value) return 'fight'
+  if (attackTargets.value.length || pressing.value || holding.value) return 'fight'
   if (canMove.value) return 'move'
   if (canRecruit.value && own.value.gold >= game.value.recruitCost) return 'troops'
   return 'done'
@@ -277,6 +283,7 @@ const stepHint = computed(() => {
   if (board.value && canMove.value) return board.value.here + (exits.value.length ? ' · Choose a destination' : ' · Routes closed')
   if (pressing.value) return 'Your attack can go on. Press it, or stop here.'
   if (breach.value && !own.value.attacksLeft) return 'The walls are breached.'
+  if (regroup.value && !attackTargets.value.length) return `Your army can regroup: end your turn here without attacking to win back ${plural(regroup.value, 'unit')}.`
   switch (step.value) {
     case 'fight': return 'An enemy is where you stand. Attack, or move on first if you still can.'
     case 'move': return canRecruit.value
@@ -304,7 +311,7 @@ const powerReady = computed(() => {
     case 'lannister': return castleHere.value?.name === "King's Landing"
     case 'targaryen': return !me.attacked
     case 'baratheon': return powerTargets.value.length > 0
-    case 'greyjoy': return Boolean(castleHere.value) && !friendly('greyjoy', castleHere.value.owner) && castleHere.value.units <= 1
+    case 'greyjoy': return Boolean(castleHere.value) && !friendly('greyjoy', castleHere.value.owner) && castleHere.value.units <= (replenish.value ? 2 : 1)
     case 'martell': return powerTargets.value.length > 0
     default: return false
   }
@@ -857,7 +864,7 @@ function show(gameView) {
  * Routine lines (whose turn it is, levies, gold, the Dead waiting) stay in the log, since the
  * turn banner and the turn card already say them. Tap a toast to dismiss it.
  */
-const ROUTINE = /'s turn\.$|^Round \d+|mustered|collected|wait beyond the Wall|raised \d+ units? at|is on the move/i
+const ROUTINE = /'s turn\.$|^Round \d+|mustered|collected|wait beyond the Wall|raised \d+ units? at|regrouped at|is on the move/i
 const IMPORTANT = /fell|fallen|captured|took|taken|eliminated|joined forces|oathbreaker|Long Night|dragon|wins?\b|won\b|rises|heir/i
 function pushToasts(events) {
   const index = lastEvent === null ? -1 : events.lastIndexOf(lastEvent)
@@ -1170,10 +1177,12 @@ const legacyGuide = [
     text: 'When Winter comes, three armies of the Dead march south to take the realm. Fight them side by side to be forged in winter: +1 on every die for the rest of the game.' },
 ]
 const PRESS_GUIDE = 'In battle, your highest die meets theirs and each lower die loses a unit. After each clash, press the attack or stop.'
-const baseGuide = computed(() => risk.value ? legacyGuide.map(card => card.icon === 'march' ? { ...card, text: `${card.text} ${PRESS_GUIDE}` }
+const REGROUP_GUIDE = 'End a turn at your own castle without attacking to win back 2 units.'
+const battleGuide = computed(() => (replenish.value ? `${PRESS_GUIDE} ${REGROUP_GUIDE}` : PRESS_GUIDE))
+const baseGuide = computed(() => risk.value ? legacyGuide.map(card => card.icon === 'march' ? { ...card, text: `${card.text} ${battleGuide.value}` }
   : card.icon === 'snow' ? { ...card, text: card.text.replace('+1 on every die', '+1 on their highest die') } : card) : legacyGuide)
 const GUIDE = computed(() => modern.value ? baseGuide.value.map((card,i) =>
-  linked.value && card.icon==='march' ? {...card,text:`Choose a shining route or a destination card. March one stop, fight there and recruit at your castles. ${risk.value ? PRESS_GUIDE : 'Keep two gold to press a winning siege.'}`} : i===0 ? {...card,title:'Hold the great seats',text:goalText.value} : card.icon==='pact' ? {...card,text:pactText} : card) : baseGuide.value)
+  linked.value && card.icon==='march' ? {...card,text:`Choose a shining route or a destination card. March one stop, fight there and recruit at your castles. ${risk.value ? battleGuide.value : 'Keep two gold to press a winning siege.'}`} : i===0 ? {...card,title:'Hold the great seats',text:goalText.value} : card.icon==='pact' ? {...card,text:pactText} : card) : baseGuide.value)
 function openGuide() {
   guideStep.value = 0
   guideOpen.value = true
@@ -1299,12 +1308,20 @@ onBeforeUnmount(() => {
         <ul>
           <li>Collect gold: 1 for each castle, 2 for your own seat, 3 for King's Landing (Northern castles give 1 less in Winter).</li>
           <li>Move once, then fight once. You can't move after fighting. Raise troops (2 gold each, 2 a turn) in a castle you hold.</li>
-          <li><b>Holdings grow:</b> every second turn you hold a castle, its garrison musters a levy (up to 5 at great seats and King's Landing, 4 at seats and cities, 3 elsewhere). Held three turns in a row, it pays 1 more gold. Losing it starts the count again.</li>
+          <li><b>Holdings grow:</b> every second turn you hold a castle, its garrison musters a levy (up to 5 at great seats and King's Landing, 4 at seats and cities, 3 elsewhere{{ replenish ? ', or its starting size if that is more' : '' }}). Held three turns in a row, it pays 1 more gold. Losing it starts the count again.</li>
         </ul>
+        <template v-if="replenish">
+          <h3>Winning units back</h3>
+          <ul>
+            <li><b>Regroup:</b> end your turn at a castle you or a partner hold, without attacking and with no enemy in sight there. Your army wins back up to 2 units, but never more than it started with. Gold, Fate and house powers can take it higher.</li>
+            <li><b>Hold what you take:</b> when you capture a castle, choose how many of your units stay to defend it.</li>
+            <li><b>Garrisons</b> start with 4 at each house's own seat. Winterfell stands nearest the Dead, so it always starts with 2 more than other great seats. Garrisons can't march out.</li>
+          </ul>
+        </template>
         <template v-if="linked">
           <h3>The Kingsroad</h3>
           <p>March once to a connected location. Blue crossings close in storms. Greyjoy can sail between southern ports. Dragons reach up to two links away. Pass the Wall through a castle your side holds until it falls.</p>
-          <p><template v-if="!risk">Win an assault against a garrison and spend 2 gold for one more assault once your attacks run out. </template>Each army of the Dead can grow to 8 units.</p>
+          <p><template v-if="!risk">Win an assault against a garrison and spend 2 gold for one more assault once your attacks run out. </template>Each army of the Dead can grow to {{ replenish ? 16 : 8 }} units.</p>
           <p v-if="council"><b>The Great Council</b> meets when round {{ COUNCIL_ROUND }} ends. If nobody has won, it crowns the side closest to its goal of 4 great seats alone or 6 with an ally. Ties go to more castles per house, then more gold per house, then earlier turn order. The Council passes over oathbreakers unless every side has one. If the Dead hold more great seats than the leader, winter wins.</p>
         </template>
         <template v-else>
@@ -1332,7 +1349,7 @@ onBeforeUnmount(() => {
           <li><b>Bonuses</b> add to your highest die only, up to 2 either way. Extra dice are rolled too, and you keep your best. Each dragon rolls 1 extra die, and dragonfire burns 1 more unit when you win a clash against a castle.</li>
           <li><b>Tactics</b> last the whole attack. <b>Assault</b>: no change. <b>Charge</b>: +1, but a clash that goes against you costs 1 more unit (never your last); armies only. <b>Flank</b>: with an ally's army close by, roll 1 extra die. <b>Probe</b>: one clash with one die, and no loss if it fails.</li>
           <li>Partners standing together defend together: their units count toward the two dice, and they roll 1 extra.</li>
-          <li><b>Valar morghulis:</b> when an army is broken, the next heir rises at the house's seat. With no heirs or castles left, the house is out.</li>
+          <li><b>Valar morghulis:</b> when an army is broken, the next heir rises at the house's seat{{ replenish ? ' with 2 units' : '' }}. With no heirs or castles left, the house is out.</li>
         </ul>
         <ul v-else>
           <li>Each side rolls a die per unit (a lone leader or empty walls roll one); dragons add 2 dice each. Higher total wins; ties go to the defender. The loser loses a unit.</li>
@@ -1356,7 +1373,7 @@ onBeforeUnmount(() => {
         </ul>
         <h3>The houses</h3>
         <ul>
-          <li v-for="(data, id) in HOUSES" :key="id"><b>{{ id === 'dead' ? 'The Dead' : `House ${id.charAt(0).toUpperCase()}${id.slice(1)}` }}.</b> {{ houseText(id, 'passive', risk) }} Once per game: {{ houseText(id, 'power', risk) }}</li>
+          <li v-for="(data, id) in HOUSES" :key="id"><b>{{ id === 'dead' ? 'The Dead' : `House ${id.charAt(0).toUpperCase()}${id.slice(1)}` }}.</b> {{ houseText(id, 'passive', game) }} Once per game: {{ houseText(id, 'power', game) }}</li>
         </ul>
       </section>
     </div>
@@ -1469,8 +1486,8 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <div v-if="selectedHouseData" class="claim-card">
-        <p class="house-rule"><b>{{ houseText(selectedHouseData.id, 'passive', risk) }}</b></p>
-        <p class="house-rule">Once per game · {{ houseText(selectedHouseData.id, 'power', risk) }}</p>
+        <p class="house-rule"><b>{{ houseText(selectedHouseData.id, 'passive', game) }}</b></p>
+        <p class="house-rule">Once per game · {{ houseText(selectedHouseData.id, 'power', game) }}</p>
         <div class="claim-fields">
           <label>YOUR NAME<input v-model="playerName" maxlength="30" placeholder="Player name" /></label>
           <label v-if="selectedHouseData.heirs.length > 1">FIRST TO LEAD
@@ -1682,7 +1699,7 @@ onBeforeUnmount(() => {
               <svg v-else class="sigil big" viewBox="0 0 24 24" aria-hidden="true"><path :d="sigil(own.id)" /></svg>
               <div>
                 <h1>{{ own.leader }}</h1>
-                <p>{{ own.name }}<template v-if="own.alive"> · {{ own.units }} units · {{ armyDice(own) }}</template></p>
+                <p>{{ own.name }}<template v-if="own.alive"> · {{ own.units }}{{ replenish && own.units < own.initialUnits ? ` of ${own.initialUnits}` : '' }} units · {{ armyDice(own) }}</template></p>
                 <p class="badges">
                   <span v-if="own.sworn" class="badge winter">Forged in winter +1</span>
                   <span v-if="own.dragons.length" class="badge">{{ own.dragons.length }} dragon{{ own.dragons.length === 1 ? '' : 's' }}</span>
@@ -1698,7 +1715,7 @@ onBeforeUnmount(() => {
                 <li v-for="item in steps" :key="item.id" :class="{ done: item.done, now: step === item.id }">{{ item.label }}</li>
               </ol>
               <p v-if="councilIn && councilIn <= 3 && !over" class="council-note">{{ councilText }} Closest to the goal wins.</p>
-              <p class="step-hint">{{ stepHint }}</p>
+              <p v-if="!holding" class="step-hint">{{ stepHint }}</p>
               <div v-if="board && canMove" class="orders">
                 <div v-if="!route" class="stops">
                   <button type="button" v-for="p in exits" :key="p.name" @click="routeName=p.name">
@@ -1715,6 +1732,7 @@ onBeforeUnmount(() => {
                 </template>
               </div>
               <PressCard v-if="pressing" :press="pressing" :busy="busy" standalone @press="act('press')" @stop="stopAttack" />
+              <HoldCard v-if="holding" :hold="holding" :busy="busy" @leave="count => act('hold', { count })" />
               <div v-if="!risk && breach && !own.attacksLeft" class="orders">
                 <small>{{ breach.name }} · {{ plural(breach.units,'guard') }} left. Risk one more assault this turn?</small>
                 <button type="button" class="commit-route" :disabled="busy || own.gold < board.pressCost" @click="act('press')">Press siege · {{ board.pressCost }} gold</button>
@@ -1749,7 +1767,7 @@ onBeforeUnmount(() => {
 
               <details v-if="!own.powerUsed && own.id !== 'tyrell'" class="power-box">
                 <summary>Once per game: {{ own.power }}</summary>
-                <p class="hint">{{ houseText(own.id, 'power', risk) }}</p>
+                <p class="hint">{{ houseText(own.id, 'power', game) }}</p>
                 <select v-if="powerTargets.length" v-model="powerTarget" aria-label="Power target">
                   <option v-for="target in powerTargets" :key="target.id" :value="target.id">{{ target.leader }} ({{ target.name }})</option>
                 </select>
@@ -1757,7 +1775,7 @@ onBeforeUnmount(() => {
                 <p v-if="!powerReady" class="hint">Not available where you stand right now.</p>
               </details>
 
-              <button class="end-turn" :class="step === 'done' ? 'gold-button' : 'action-button'" type="button" :disabled="busy" @click="act('end-turn')">End turn</button>
+              <button class="end-turn" :class="step === 'done' ? 'gold-button' : 'action-button'" type="button" :disabled="busy" @click="act('end-turn')">{{ regroup ? `End turn · win back ${regroup}` : 'End turn' }}</button>
             </template>
             <template v-else-if="!over">
               <p class="waiting">Waiting for {{ active?.leader }} of {{ active?.name }}.</p>
