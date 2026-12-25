@@ -48,9 +48,9 @@ export class Battle {
     await stage.load(this.state, { mood: moods[this.state.board] || 'ash', progress: (part, text) => Object.assign(this.ui.loading, { part, text }) }); if (!this.alive) return
     stage.follow = settings.follow; stage.rig.onGrab = (e, grab) => this.grab(e, grab); stage.rig.onDragModel = p => this.dragging(p); stage.rig.onDropModel = () => { this.held = null }
     stage.rig.lead = [0, 1].map(side => { const xs = Object.values(this.state.models).filter(m => m.side === side && this.state.units[m.unit].placed).map(m => m.x); return xs.length ? (xs.reduce((a, b) => a + b, 0) / xs.length - stage.board.w / 2) * 0.62 : 0 }) // open on your own men, wherever they start
-    stage.rig.home(this.home ? Math.PI : 0); Object.assign(stage.rig.at, stage.rig.goal); stage.rig.touched = -9e9; this.ui.ready = true; this.tune(); this.paint(); this.marks(); if (this.net) { this.net.wire.onEntries = this.tap = () => this.pump(); this.pump() } this.next()
+    stage.rig.home(this.home ? Math.PI : 0); Object.assign(stage.rig.at, stage.rig.goal); stage.rig.touched = -9e9; this.ui.ready = true; this.tune(); this.paint(); this.marks(); if (this.net) { this.net.wire.onEntries = this.feed = () => this.pump(); this.pump() } this.next()
   }
-  destroy() { this.alive = false; clearTimeout(this.turnTimer); if (this.net?.wire.onEntries === this.tap) this.net.wire.onEntries = null; this.worker?.terminate(); this.worker = null }
+  destroy() { this.alive = false; clearTimeout(this.turnTimer); if (this.net && this.net.wire.onEntries === this.feed) this.net.wire.onEntries = null; this.worker?.terminate(); this.worker = null }
   tune() { if (!this.stage) return; this.stage.pace = PACE[settings.pace]; this.stage.follow = settings.follow; this.stage.setCalm(settings.calm); if (this.stage.scenery.level !== settings.quality) this.stage.setQuality(settings.quality); this.marks(); this.paint() }
 
   // ---------------------------------------------------------------- acting
@@ -92,7 +92,7 @@ export class Battle {
     ui.side = Math.max(0, place); ui.away = Boolean(me?.away); ui.finished = net.table.done.includes(net.me); ui.waiting = names(now.ids.filter(id => id !== net.me)); ui.thinking = now.ai; ui.team = net.table.order.filter(id => id !== net.me && place >= 0 && net.table.people[id].side === place && !net.table.people[id].away).map(id => ({ id, name: net.table.people[id].name }))
     net.wire.every = mine && !p ? 2200 : 900; clearTimeout(this.turnTimer)
     if (now.ai) { // any device can work out the AI's order; the host's goes first and the others only step in if it does not
-      const view = net.wire.net.view, here = [view.host, ...view.people.filter(x => x.id !== view.host && x.gone < 12).map(x => x.id)], n = net.table.n
+      const view = net.wire.net.view, here = view.people.filter(x => x.id === net.me || x.gone < 8).map(x => x.id).sort((a, b) => (b === view.host) - (a === view.host)), n = net.table.n
       this.turnTimer = setTimeout(async () => { const action = this.stuck ? this.fallback() : await this.ask(); if (this.alive && net.table.n === n && !this.pumping) this.give({ ...action, ai: true }, true) }, Math.max(0, here.indexOf(net.me)) * 5000 + 60)
     }
     if (this.last === net.table.n && net.wire.net.view.alerts) net.wire.report(now.ids)
@@ -195,7 +195,9 @@ export class Battle {
     if (this.state.pending) { if (unit) ui.inspect = unit.id; return }
     if (unit && !own) { if (ui.mode === 'shoot' || ui.mode === 'charge') { if (ui.target === unit.id && this.go()) return; this.aim(unit.id) } else { ui.inspect = ui.inspect === unit.id ? null : unit.id; play('pick', { ui: true }) } return }
     if (own && unit.id !== ui.selected) { this.pick(unit.id); return }
-    if (probe.at && ['move', 'place', 'arrive'].includes(ui.mode) && !(own && ui.mode === 'move')) { const c = ui.plan?.locked && ui.plan.dest; if (c && Math.hypot(c.x - probe.at.x, c.y - probe.at.y) < 1.4 && this.go()) return; this.lock(probe.at); void e; return }
+    // The squad's own models reach over the ground in front of it. If ghosts are showing there, the click means that ground.
+    const near = own && ui.mode === 'move' && (() => { if (!ui.plan) return true; const c = centroid(alive(this.g(), unit)); return Math.hypot(ui.plan.dest.x - c.x, ui.plan.dest.y - c.y) < 1.5 })()
+    if (probe.at && ['move', 'place', 'arrive'].includes(ui.mode) && !near) { const c = ui.plan?.locked && ui.plan.dest; if (c && Math.hypot(c.x - probe.at.x, c.y - probe.at.y) < 1.4 && this.go()) return; this.lock(probe.at); void e; return }
     if (!unit) { if (ui.target || ui.inspect) { ui.target = null; ui.shot = ui.charge = null; ui.inspect = null; this.marks() } else this.pick(null) }
   }
   menu() { const { ui } = this; if (ui.plan?.locked || ui.target) this.cancel(); else if (ui.inspect) ui.inspect = null; else if (ui.mode !== 'reposition') this.pick(null) }

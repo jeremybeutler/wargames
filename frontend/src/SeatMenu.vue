@@ -22,8 +22,10 @@ async function call(action, data) {
   if (!/^[A-Z0-9]{6}$/.test(code)) throw Error('Enter the six-character game code.')
   const kind = held.value ? props.kind : await fetch('/api/game-codes/'+code).then(async r => {
     if (!r.ok) throw Error(r.status === 429 ? 'Try again in one minute.' : 'Check the game code.')
-    return (await r.json()).type === 'iron-throne' ? 'thrones' : 'games'
+    return { 'iron-throne':'thrones', saturnine:'saturnine' }[(await r.json()).type] || 'games'
   })
+  // Saturnine shows its own list of places to take.
+  if (kind==='saturnine' && action==='open') return location.assign('/?saturnine='+code)
   const r = await fetch('/api/'+kind+'/'+code+'/'+action, {
     method: data ? 'POST' : 'GET',
     headers: { 'Content-Type':'application/json', ...(held.value ? {'X-Game-Seat':props.seat} : {}) },
@@ -34,7 +36,7 @@ async function call(action, data) {
   if (result.seat && result.recovery) {
     window.prompt('Save your new private recovery code for '+code, result.recovery)
   }
-  if (result.seat) location.assign('/?'+(kind==='games'?'game':'thrones')+'='+code+'&seat='+result.seat)
+  if (result.seat) location.assign('/?'+(kind==='games'?'game':kind)+'='+code+'&seat='+result.seat)
   if (result.recovery) issued.value = result.recovery
   if (action==='open') {
     available.value = result

@@ -158,7 +158,7 @@ const target = computed(() => ui.units.find(u => u.id === (ui.shot?.id || ui.cha
         <button v-if="!battle.seats" class="s-btn icon" title="Pause" aria-label="Pause" :class="{ on: ui.paused }" @click="ui.paused = !ui.paused"><Icon :name="ui.paused ? 'play' : 'pause'" /></button>
         <button class="s-btn icon wide" :title="soundOn ? 'Turn sound off' : 'Turn sound on'" :aria-pressed="soundOn" @click="toggleSound"><Icon :name="soundOn ? 'sound' : 'silent'" /></button>
         <button v-if="props.net" class="s-btn icon" title="Who is at the table" aria-label="Who is at the table" @click="emit('people')"><Icon name="people" /></button>
-        <button class="s-btn icon" title="How to play" aria-label="How to play" @click="emit('howto')"><Icon name="play" /></button>
+        <button class="s-btn icon" title="How to play" aria-label="How to play" @click="emit('howto')"><Icon name="help" /></button>
         <button class="s-btn icon" title="Settings" aria-label="Settings" @click="open.settings = true"><Icon name="gear" /></button>
         <button class="s-btn icon" title="Leave the battle" aria-label="Leave the battle" @click="open.leave = true"><Icon name="exit" /></button>
       </nav>
@@ -210,7 +210,7 @@ const target = computed(() => ui.units.find(u => u.id === (ui.shot?.id || ui.cha
           </template>
           <button v-for="t in prey" :key="t.id" class="s-btn small" :title="ui.mode === 'shoot' ? 'Expected wounds' : 'Chance to reach them'" @click="battle.aim(t.id); stage.attend(stage.spots(stage.unitIds(t.id)))">{{ t.name }} <b class="num gold">{{ ui.mode === 'shoot' ? one(t.worth) : pct(t.worth) }}</b></button>
           <button v-if="ui.can.withdraw === ''" class="s-btn gold" @click="battle.withdraw()"><Icon name="withdraw" :size="17" /> Withdraw</button><button v-if="ui.can.nuncio === ''" class="s-btn" title="An officer steadies this squad over the vox. Once a turn, before anyone moves." @click="battle.nuncio()"><Icon name="nuncio" :size="17" /> Steady them</button>
-          <span v-if="hosts.length" class="s-modes"><span>Join</span><button v-for="h in hosts" :key="h.id" class="s-btn small" @click="battle.attachTo(h.id)">{{ h.name }}</button></span><button v-for="r in riders" :key="r.id" class="s-btn small" @click="battle.detach(r.id)">Detach {{ r.name }}</button>
+          <span v-if="ui.team.length && chosen.ours && !chosen.gone" class="s-modes hand"><span>Hand to</span><button v-for="p in ui.team" :key="p.id" class="s-btn small" @click="battle.hand(chosen.id, p.id)">{{ p.name }}</button></span><span v-if="hosts.length" class="s-modes"><span>Join</span><button v-for="h in hosts" :key="h.id" class="s-btn small" @click="battle.attachTo(h.id)">{{ h.name }}</button></span><button v-for="r in riders" :key="r.id" class="s-btn small" @click="battle.detach(r.id)">Detach {{ r.name }}</button>
           <button v-if="goText && (ui.plan?.locked || ui.target)" class="s-btn gold go" :disabled="!canGo" @click="battle.go()">{{ goText }} <span class="s-key">Space</span></button><button v-if="ui.plan?.locked || ui.target || ui.mode === 'reposition'" class="s-btn" @click="battle.cancel()">Cancel</button>
         </div>
       </footer>
@@ -249,6 +249,8 @@ const target = computed(() => ui.units.find(u => u.id === (ui.shot?.id || ui.cha
 .s-goals li button { display: flex; align-items: center; gap: 7px; min-width: 190px; padding: 4px 9px; border: 0; border-left: 2px solid var(--dim); background: rgba(17, 15, 13, .74); color: var(--ink); text-align: left; cursor: pointer; } .s-goals li button:hover { background: rgba(48, 41, 32, .9); } .s-goals li span { flex: 1; } .s-goals li b { color: var(--goldhi); } .s-goals li.mine button { border-color: var(--mine); } .s-goals li.mine svg { color: var(--mine); } .s-goals li.theirs button { border-color: var(--theirs); } .s-goals li.theirs svg { color: var(--theirs); } .s-goals li.contested button { border-color: #ffa94f; border-left-style: dashed; } .s-goals li.gone { opacity: .5; } .s-goals li.exit svg { color: var(--green); }
 .s-story { display: grid; gap: 3px; width: 100%; padding: 11px 15px; border: 0; color: var(--ink); text-align: left; cursor: pointer; } .s-story strong { color: var(--gold); font-size: .88em; }
 
+.s-act .hand { display: none; } @media (max-width: 760px) { .s-act .hand { display: flex; margin: 0; padding: 3px 8px; background: rgba(17, 15, 13, .8); } .s-unit > .s-modes { display: none; } }
+.s-chip.mate { border-top-style: dotted; background: rgba(24, 21, 18, .6); color: var(--soft); } .s-flag .by { font-style: normal; font-weight: 500; color: var(--ink); }
 .s-tools { position: absolute; top: 12px; right: 12px; display: flex; gap: 5px; }
 .s-aim { position: absolute; top: 66px; right: 14px; width: 318px; max-height: calc(100% - 330px); overflow: auto; padding: 14px 16px 15px; } .s-aim h3 { font-size: 1.08em; } .s-aim .big { margin: 5px 0 6px; font-size: 1.08em; } .s-aim .big b { color: var(--goldhi); font-size: 1.6em; } .s-aim .big small { color: var(--dim); } .s-aim .facts { display: grid; gap: 3px; margin: 0 0 8px; padding: 0; list-style: none; font-size: .95em; } .s-aim .facts li { display: flex; align-items: flex-start; gap: 6px; } .s-aim .facts svg { flex: none; margin-top: 2px; } .s-aim .s-table { font-size: .9em; } .s-aim .note { margin-top: 4px; color: var(--soft); font-size: .88em; }
 

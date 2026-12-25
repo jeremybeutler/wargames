@@ -21,7 +21,7 @@ async function build() {
 }
 function aim(jump) {
   if (!ready.value && !jump) return; const r = stage.rig, // while loading there is nothing to look at yet; build() aims when it is done
-    narrow = innerWidth < 760; if (props.mode === 'title') r.focus(narrow ? 0 : -6, narrow ? 6 : 3, 46, { yaw: 0.34, lean: -0.28 }); else { const at = spotOf(props.focus || next.value[0] || 'ships'); r.focus((at.x - 32) * 0.42 + (narrow ? 0 : 12), (at.y - 22) * 0.45 + (narrow ? 9 : 3), narrow ? 66 : 60, { yaw: 0, lean: -0.04 }) } if (jump) Object.assign(r.at, r.goal); r.touched = -9e9; stage.nudge = true
+    narrow = innerWidth < 760; if (props.mode === 'title') r.focus(narrow ? 0 : -6, narrow ? 6 : 3, 46, { yaw: 0.34, lean: -0.28 }); else { const at = spotOf(props.focus || next.value[0] || 'ships'); r.focus((at.x - 32) * (narrow ? 0.88 : 0.42) + (narrow ? 0 : 12), (at.y - 22) * 0.45 + (narrow ? 9 : 3), narrow ? 66 : 60, { yaw: 0, lean: -0.04 }) } if (jump) Object.assign(r.at, r.goal); r.touched = -9e9; stage.nudge = true
 }
 function follow(s) {
   if (props.mode === 'title' && !settings.calm && !s.rig.busy()) s.rig.goal.yaw = 0.34 + Math.sin((slow += 0.0016)) * 0.24

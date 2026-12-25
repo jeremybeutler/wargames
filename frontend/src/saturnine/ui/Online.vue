@@ -9,7 +9,7 @@ import { coreMission, CAMPAIGN, DIFFICULTY } from '../data/missions.js'
 import { LEGIONS } from '../data/legions.js'
 import { musterRules, PRESETS } from '../data/muster.js'
 import { createBattle } from '../engine/setup.js'
-import { apply, openTable, stamp } from '../net/table.js'
+import { apply, openTable, setOut, stamp } from '../net/table.js'
 import { call, Wire } from '../net/wire.js'
 import { dropSeat, loadName, loadSeats, saveName, saveSeat, settings } from '../store.js'
 import { forgetGame, rememberGame } from '../../lastGame.js'
@@ -49,9 +49,9 @@ function stand() { wire.value?.close(); wire.value = null; fight.value = null; d
 
 // ---------------------------------------------------------------- following it
 /** The battle on this device: { key, battle, setup, table, over }. It can outlast the server's stage while people read the report. */
-const fight = shallowRef(null), film = shallowRef(null), doc = ref(null), forces = ref([null, null]), dirty = ref(0), sheet = ref(''), loading = ref(''), recovery = ref(''); let entering = 0, runs = 0, closing = 0, timer = 0
+const told = ref(null), fight = shallowRef(null), film = shallowRef(null), doc = ref(null), forces = ref([null, null]), dirty = ref(0), sheet = ref(''), loading = ref(''), recovery = ref(''); let entering = 0, runs = 0, closing = 0, timer = 0
 function news(v) {
-  if (!dirty.value) doc.value = v.campaign ? copy(v.campaign) : null; forces.value = v.forces || [null, null]
+  if (!dirty.value) doc.value = v.campaign ? copy(v.campaign) : null; if (v.campaign?.report) told.value = { battle: v.battle, report: copy(v.campaign.report) }; forces.value = v.forces || [null, null]
   if (['battle', 'after'].includes(v.stage)) enter(v); else { entering = 0; if (fight.value && !fight.value.over) fight.value = null }
 }
 async function enter(v, again) {
@@ -71,8 +71,10 @@ async function conclude() {
   try { const d = v.campaign && copy(v.campaign); if (d) d.report = C.conclude(d.c, d.id, copy(f.table.state)); await wire.value.ask('/table', { stage: 'after', ...(d ? { campaign: d } : {}) }) } catch { closing = 0; setTimeout(conclude, 3000) }
 }
 watch([host, fight, view], conclude)
-const camp = computed(() => (doc.value ? doc.value.c : null)), report = computed(() => doc.value?.report), screen = computed(() => (!view.value ? 'door' : film.value ? 'film' : fight.value ? (fight.value.over ? 'after' : 'battle') : view.value.stage === 'lobby' ? 'lobby' : view.value.stage === 'command' && camp.value ? (camp.value.ended ? 'end' : sheet.value === 'muster' && host.value ? 'muster' : 'command') : 'loading'))
+const camp = computed(() => (doc.value ? doc.value.c : null)), report = computed(() => (told.value?.battle === fight.value?.battle ? told.value?.report : null)) /* kept here, so the host moving on does not take it from people still reading */, screen = computed(() => (!view.value ? 'door' : film.value ? 'film' : fight.value ? (fight.value.over ? 'after' : 'battle') : view.value.stage === 'lobby' ? 'lobby' : view.value.stage === 'command' && camp.value ? (camp.value.ended ? 'end' : sheet.value === 'muster' && host.value ? 'muster' : 'command') : 'loading'))
 const net = computed(() => fight.value && { wire: wire.value, table: fight.value.table, me: view.value.you }), moved = computed(() => ['lobby', 'command'].includes(view.value?.stage))
+/** The host's device does the bookkeeping, so once it has been silent for two minutes anybody may take over. */
+const absent = computed(() => !host.value && (view.value?.people.find(p => p.id === view.value.host)?.gone ?? 0) >= 120), lead = () => send('/host', { seat: view.value.you })
 const send = (path, body) => guard(() => wire.value.ask(path, body))
 /** Host edits to the campaign show at once and are sent on a moment later. */
 function changed() { const n = (dirty.value += 1); clearTimeout(timer); timer = setTimeout(async () => { try { await wire.value.ask('/table', { campaign: copy(doc.value) }) } catch (e) { error.value = e.message } if (dirty.value === n) dirty.value = 0 }, 450) }
@@ -90,7 +92,7 @@ function fightOne({ mission, armies, seed }) {
   for (const i of [0, 1]) { const bad = musterRules(given(i).entries, given(i).limit).find(r => !r.ok); if (bad) { error.value = `${LEGIONS[given(i).legion].name}: ${bad.text}. That force cannot fight yet.`; return } } const who = staffed(), setup = { mission, seed, armies: armies.map((a, i) => ({ ...a, control: who[i] ? 'human' : 'ai' })) }
   try { createBattle(copy(setup)) } catch (e) { console.error(e); error.value = 'Those forces cannot be set out on this battlefield. Try others.'; return } send('/battle', { setup })
 }
-const watchBack = () => { film.value = { setup: fight.value.setup, state: createBattle(copy(fight.value.setup)), script: copy(fight.value.table.state.actions) } }
+const watchBack = () => { film.value = { setup: fight.value.setup, state: setOut(fight.value.setup), script: copy(fight.value.table.state.actions) } }
 
 const tint = side => (side === '0' ? 'var(--mine)' : side === '1' ? 'var(--theirs)' : 'var(--soft)')
 const getKey = () => guard(async () => { recovery.value = (await call(view.value.code, view.value.you, '/recovery', {})).recovery })
@@ -134,8 +136,8 @@ watch(error, t => { if (t) setTimeout(() => { if (error.value === t) error.value
     <!-- the battle -->
     <Battle v-else-if="screen === 'battle'" :key="fight.key" :setup="fight.setup" :state="fight.table.state" :meta="{ kind: 'online' }" :net="net" :lead="CAMPAIGN[doc?.id]?.brief.lead || 'Both forces are in position.'" :tutorial="Boolean(CAMPAIGN[doc?.id]?.tutorial) && me?.side === 0" :quiet="quiet || Boolean(sheet)" @over="over" @leave="stand" @drift="drift" @people="sheet = 'people'" @howto="emit('howto')" />
     <Battle v-else-if="screen === 'film'" key="film" :setup="film.setup" :state="film.state" :meta="{ kind: 'replay' }" :script="film.script" lead="" :quiet="quiet" @over="film = null" @leave="film = null" @howto="emit('howto')" />
-    <After v-else-if="screen === 'after' && (report || !doc)" :report="report" :c="camp" :result="fight.table.state.result" :state="fight.table.state" :shared="{ leader, moved, busy }" @change="changed" @next="next" @replay="watchBack" @back="stand" />
-    <div v-else class="s-load"><div><h2>{{ loading || 'The table' }}</h2><p>{{ screen === 'after' ? 'Counting the cost.' : 'Setting out the battle as the others see it.' }}</p><button class="s-btn small" @click="stand">Leave</button></div></div>
+    <After v-else-if="screen === 'after' && (report || !doc)" :report="report" :c="camp" :result="fight.table.state.result" :state="fight.table.state" :shared="{ leader, moved, busy, absent }" @change="changed" @next="next" @replay="watchBack" @people="sheet = 'people'" @host="lead" @back="stand" />
+    <div v-else class="s-load"><div><h2>{{ loading || 'The table' }}</h2><p>{{ screen === 'after' ? 'Counting the cost.' : 'Setting out the battle as the others see it.' }}</p><template v-if="absent && screen === 'after'"><p>{{ leader }} has gone quiet.</p><button class="s-btn gold" :disabled="busy" @click="lead">Take over as host</button></template><button class="s-btn small" @click="stand">Leave</button></div></div>
 
     <!-- over everything -->
     <div v-if="sheet === 'people' && view" class="s-shade" @click.self="sheet = ''"><div class="s-plate s-sheet" role="dialog" aria-label="At the table"><button class="s-x" aria-label="Close" @click="sheet = ''"><Icon name="close" /></button><div class="s-scroll"><h2>At the table</h2>
@@ -144,7 +146,7 @@ watch(error, t => { if (t) setTimeout(() => { if (error.value === t) error.value
       <div class="keep"><button v-if="me?.side >= 0 && !me.away && view.stage === 'battle'" class="s-btn small" :disabled="busy" title="Your teammates, or else the AI, command your squads until you come back" @click="away(true)">Step away</button><button v-if="host" class="s-btn small" :disabled="busy" @click="send('/open', { open: !view.open })">{{ view.open ? 'Close the table to new players' : 'Let new players join' }}</button><button class="s-btn small" :disabled="busy" @click="getKey">Move to another device</button></div>
       <p v-if="recovery" class="stepped">On the other device, enter code {{ view.code }}, choose “I had a seat here”, and give this recovery code: <b class="secret">{{ recovery }}</b> This device then loses the seat.</p>
       <PushSettings :base="`/api/saturnine/${view.code}`" :code="view.code" :seat="view.you" /></div></div></div>
-    <TableTalk v-if="view && view.chatMode !== 'off' && screen !== 'loading'" :key="view.code + view.you" :api-base="`/api/saturnine/${view.code}`" :seat="view.you" :mode="view.chatMode" :side-color="tint" :class="{ inbattle: screen === 'battle' }" />
+    <TableTalk v-if="view && view.chatMode !== 'off' && screen !== 'loading' && !wire.net.lost" :key="view.code + view.you" :api-base="`/api/saturnine/${view.code}`" :seat="view.you" :mode="view.chatMode" :side-color="tint" :class="{ inbattle: screen === 'battle' }" />
     <p v-if="wire?.net.offline && !wire.net.lost" class="s-off" role="status">No connection. Trying again.</p>
     <div v-if="wire?.net.lost" class="s-shade"><div class="s-plate s-ask"><h2>This seat has closed</h2><p>The host removed it, or it moved to another device.</p><button class="s-btn gold" @click="dropSeat(wire.code, wire.seat); forgetGame(wire.code, wire.seat); stand()">Menu</button></div></div>
   </div>
@@ -154,5 +156,11 @@ watch(error, t => { if (t) setTimeout(() => { if (error.value === t) error.value
 .s-online .two > div { display: grid; gap: 9px; align-content: start; } .s-online .two h2 { margin-top: 4px; } .s-online .s-opt.on { background: #4a3d28; border-color: var(--goldhi); } .s-online .s-opt:disabled { opacity: .5; cursor: default; } .s-online .pickside { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; } .s-online .line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; } .s-online .line > span:first-child { color: var(--soft); } .s-online .opts { display: flex; flex-wrap: wrap; gap: 4px; }
 .s-online .stepped { padding: 10px 13px; margin-bottom: 12px; background: rgba(140, 108, 60, .26); } .s-online .secret { display: block; margin: 5px 0; color: var(--goldhi); word-break: break-all; user-select: all; -webkit-user-select: all; } .s-online .keep { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; } .s-online .s-sheet h2 { margin-bottom: 12px; } .s-off { position: absolute; top: 74px; left: 50%; transform: translateX(-50%); z-index: 45; padding: 6px 14px; background: var(--crimson); }
 .s-online .push-settings { border: 1px solid var(--line); color: var(--soft); } .s-online .push-settings button { padding: 6px 12px; margin: 6px 8px 0 0; border: 1px solid var(--bronze); background: var(--iron2); cursor: pointer; }
-.sat .table-talk { --cine-body: var(--text); --cine-title: var(--head); --cine-gold-hi: var(--goldhi); --cine-line-strong: var(--bronze); }
+.s-online .s-after footer { align-items: center; } .s-online .s-skir .body, .s-online .s-after .page { padding-bottom: 84px; }
+/* In battle the chat button takes the last place among the tools, so it covers nothing. */
+.sat .table-talk.inbattle { left: auto; right: 12px; top: 55px; bottom: auto; z-index: 30; } .sat .table-talk.inbattle .talk-toggle { width: 38px; height: 38px; font-size: 16px; } .sat .table-talk.inbattle .talk-panel { left: auto; right: 0; top: 46px; bottom: auto; }
+@media (min-width: 1401px) { .sat .table-talk.inbattle { top: 12px; } .s-online .s-tools { margin-right: 43px; } } @media (max-width: 1400px) and (min-width: 761px) { .s-online .s-tools { grid-template-columns: repeat(5, auto); } }
+@media (max-width: 980px) { .s-online .s-skir .mid { order: -1; } }
+@media (max-width: 860px) { .sat .table-talk:not(.inbattle) { top: auto; bottom: 14px; } .sat .table-talk:not(.inbattle) .talk-panel { top: auto; bottom: 48px; } } @media (max-width: 760px) { .sat .table-talk.inbattle { top: 62px; right: 6px; } .s-online .s-tools { top: 105px; } .s-online .s-command .s-brief footer { padding-left: 62px; } }
+.sat .table-talk { --cine-glass: rgba(27, 24, 21, .97); --cine-ink: var(--ink); --cine-muted: var(--soft); --cine-dim: var(--dim); --cine-gold: var(--gold); --cine-line: var(--line); --cine-body: var(--text); --cine-title: var(--head); --cine-gold-hi: var(--goldhi); --cine-line-strong: var(--bronze); }
 </style>

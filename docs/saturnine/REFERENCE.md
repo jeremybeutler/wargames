@@ -58,15 +58,22 @@ Rules version tag used in saves: `aod3-1.3`.
 | Seven campaign battles with their withdrawal, sabotage, bombardment, bounty and reinforcement rules; supply, experience, honours, doctrines and consequences | Original. Listed as such in the field manual. Campaign battles do not use the Line bonus to VP |
 | Muster limits: an officer, a Troops squad, one High Command, no more officers than squads, one war-engine (two in larger forces) | A short stand-in for the full detachment chart |
 | A unit can keep its own Legion's rules inside another Legion's force | For the stragglers who join the campaign |
+| Up to three people share a side at an online table. Squads are split by points, a phase ends when all of them have finished, and a reaction is offered to whoever has the squads | The rulebook assumes one player a side |
 | Boards are original | No official Saturnine board layout was found |
 
 ## How to check it
 
 - `node --test scripts/saturnine.test.mjs` covers the rules, the AI and saved games.
 - `node --test scripts/saturnine-campaign.test.mjs` covers the campaign and the ready-made forces.
+- `node --test scripts/saturnine-table.test.mjs` covers shared battles: who may give which order, and every device agreeing.
+- `SaturnineControllerTest` covers the server side: seats, the order list, dice and the host's duties.
 
 The rules live in `engine/` and never touch the screen. Every order, the player's or the AI's, goes through `act()` in `engine/game.js`,
 which refuses illegal ones with a reason. The dice come from a seed kept in the saved state, so a battle can be replayed from its orders.
+
+At an online table the server keeps the seats and one numbered list of orders. It adds a random number to each order as it accepts it, and the dice follow
+from that, so nobody can work out a roll in advance. Every device replays the same list through `net/table.js`. The server does not know the rules:
+it checks who is asking and in what order, and each device skips an order its own rules refuse. This is meant for friends, not for ranked play.
 
 ## Not implemented
 

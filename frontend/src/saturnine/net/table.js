@@ -11,7 +11,9 @@ import { createBattle } from '../engine/setup.js'
 import { seedFrom } from '../engine/rng.js'
 
 const copy = v => JSON.parse(JSON.stringify(v))
-export function openTable(setup) { return { state: createBattle(copy(setup)), people: {}, order: [], owner: {}, done: [], passed: [], yields: [], asked: 0, n: 0, stamps: {}, drift: '' } }
+/** Every side starts as a person's. `acting` gives the empty ones to the AI, so it never matters who the host's device thought was here. */
+export const setOut = setup => { const s = copy(setup); for (const army of s.armies) army.control = 'human'; return createBattle(s) }
+export function openTable(setup) { return { state: setOut(setup), people: {}, order: [], owner: {}, done: [], passed: [], yields: [], asked: 0, n: 0, stamps: {}, drift: '' } }
 
 /** The people giving orders for a side now, longest at the table first. None means the AI has it. */
 export const commanders = (t, side) => t.order.filter(id => { const p = t.people[id]; return p.side === side && !p.away })

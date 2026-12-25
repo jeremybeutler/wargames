@@ -15,7 +15,6 @@ function server(from, people, devices = 3) {
   people.forEach(([id, side]) => seat(id, side)); give('', { type: 'divide' }); return { tables, log, give, seat, t: tables[0] }
 }
 /** What this person's own device would ask for, using the AI to think for them. */
-const wish = (t, id) => { const a = decide(t.state); return a.unit && T.commanderOf(t, a.unit) !== id ? null : a.type === 'endPhase' || a.type === 'ready' ? { type: 'done' } : a }
 /** Play on until `stop`, with every person giving orders only for their own squads. */
 function playOn(s, stop = () => false) {
   for (let i = 0; i < 1500 && !s.t.state.result && !stop(s.t); i += 1) {
@@ -84,4 +83,15 @@ test('conceding needs every commander on the side', () => { const s = server(set
 test('a device that has drifted is found out by the next order', () => {
   const s = server(setup(), [['a', 0], ['b', 1]], 1); const seen = { n: s.t.n, v: T.stamp(s.t.state) }; s.give('a', { type: 'done', seen }); assert.equal(s.t.drift, ''); s.give('b', { type: 'done', seen: { n: s.t.n, v: seen.v + 1 } }); assert.equal(s.t.drift, 'b')
 })
-void wish
+test('someone who sat down just before the battle began still sets up their own force', () => {
+  // The host's device marks a side as the AI's when it has not yet heard that somebody took it.
+  for (const deploys of [0, 1]) {
+    const from = setup('late', ['human', 'ai']); from.mission.deploys = deploys
+    const s = server(from, [['a', 0], ['b', 1]]), order = deploys ? ['b', 'a'] : ['a', 'b']
+    for (const id of order) { assert.equal(s.t.state.phase, 'deploy'); assert.deepEqual(T.acting(s.t).ids, [id]); assert.ok(s.give(id, { type: 'done' }).ok) }
+    assert.notEqual(s.t.state.phase, 'deploy'); same(s)
+    // With nobody there, the AI finishes setting up by itself.
+    const alone = server(from, [['a', 0]]); for (let i = 0; i < 2; i += 1) assert.ok((T.acting(alone.t).ai ? alone.give('a', { ...decide(alone.t.state), ai: true }) : alone.give('a', { type: 'done' })).ok)
+    assert.notEqual(alone.t.state.phase, 'deploy')
+  }
+})
