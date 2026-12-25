@@ -543,8 +543,7 @@ public class ThronesGameController {
         GameSession session = games.findById(code.toUpperCase(Locale.ROOT))
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Game code not found."));
         if (!GameSession.IRON_THRONE.equals(session.getGameType())) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "That code is for a game of "
-                + (GameSession.SATURNINE.equals(session.getGameType()) ? "Saturnine." : "War of the Ring."));
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "That code is for a game of " + session.campaignName() + ".");
         }
         try {
             Room room = objectMapper.readValue(session.getState(), Room.class);

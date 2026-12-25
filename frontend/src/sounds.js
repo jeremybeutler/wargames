@@ -118,6 +118,36 @@ const sounds = {
     tone(audio, out, { type: 'sine', freq: 82.4, to: 61.7, at: now + 0.1, attack: 0.5, decay: 2.6, peak: 0.2 })
     noise(audio, out, { at: now, seconds: 1.8, freq: 420, type: 'lowpass', q: 1, peak: 0.28 })
   },
+  // Fleet actions in The Vesper War.
+  gun(audio, out, now) {
+    noise(audio, out, { at: now, seconds: 0.12, freq: 900 + Math.random() * 700, q: 0.9, peak: 0.1 })
+    tone(audio, out, { type: 'square', freq: 340 + Math.random() * 90, to: 90, at: now, attack: 0.004, decay: 0.12, peak: 0.035 })
+  },
+  lance(audio, out, now) {
+    tone(audio, out, { type: 'sawtooth', freq: 70, to: 52, at: now, attack: 0.03, decay: 0.9, peak: 0.2 })
+    tone(audio, out, { type: 'sine', freq: 1240, to: 610, at: now, attack: 0.02, decay: 0.7, peak: 0.05 })
+    noise(audio, out, { at: now, seconds: 0.6, freq: 2600, q: 2.5, peak: 0.08 })
+  },
+  hit(audio, out, now) { noise(audio, out, { at: now, seconds: 0.18, freq: 420, type: 'lowpass', q: 0.9, peak: 0.16 }) },
+  boom(audio, out, now) {
+    noise(audio, out, { at: now, seconds: 0.9, freq: 260, type: 'lowpass', q: 0.7, peak: 0.45 })
+    tone(audio, out, { freq: 88, to: 30, at: now, attack: 0.006, decay: 0.8, peak: 0.4 })
+  },
+  bigboom(audio, out, now) {
+    noise(audio, out, { at: now, seconds: 2.4, freq: 190, type: 'lowpass', q: 0.7, peak: 0.6 })
+    tone(audio, out, { freq: 72, to: 22, at: now, attack: 0.01, decay: 2.2, peak: 0.55 })
+    tone(audio, out, { type: 'triangle', freq: 180, to: 40, at: now + 0.05, attack: 0.01, decay: 1.1, peak: 0.2 })
+  },
+  engines(audio, out, now) {
+    tone(audio, out, { type: 'sawtooth', freq: 41, to: 49, at: now, attack: 0.7, decay: 1.9, peak: 0.13 })
+    noise(audio, out, { at: now, seconds: 2.4, freq: 150, type: 'lowpass', q: 0.8, peak: 0.16 })
+  },
+  jump(audio, out, now) {
+    tone(audio, out, { type: 'sine', freq: 90, to: 520, at: now, attack: 0.35, decay: 0.5, peak: 0.14 })
+    noise(audio, out, { at: now + 0.35, seconds: 0.7, freq: 1100, q: 0.7, peak: 0.12 })
+  },
+  pick(audio, out, now) { tone(audio, out, { type: 'triangle', freq: 392, at: now, attack: 0.005, decay: 0.16, peak: 0.08 }); tone(audio, out, { type: 'triangle', freq: 587, at: now + 0.05, attack: 0.005, decay: 0.2, peak: 0.06 }) },
+  alarm(audio, out, now) { [0, 0.42].forEach(gap => tone(audio, out, { type: 'triangle', freq: 311, to: 233, at: now + gap, attack: 0.02, decay: 0.4, peak: 0.14 })) },
   chime(audio, out, now) {
     tone(audio, out, { freq: 880, at: now, decay: 0.5, peak: 0.15 })
     tone(audio, out, { freq: 1318.5, at: now + 0.09, decay: 0.6, peak: 0.12 })
