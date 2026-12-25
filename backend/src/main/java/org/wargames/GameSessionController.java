@@ -178,6 +178,11 @@ public class GameSessionController implements PartyTable {
         }
         useReplenishing(room);
         room.armyGrowth = true;
+        // Only new lobbies get the adjusted escort and pace. Never rewrite a saved company.
+        Party bearer = party(room, "frodo");
+        if (!request.signals()) bearer.units = bearer.initialUnits = 3;
+        bearer.movementMax = !request.signals() && players == 6 ? 11 : 13;
+        bearer.movementRemaining = bearer.movementMax;
         Place mountDoom = findPlace(mapPlaces, "Mount Doom");
         room.mountDoomX = mountDoom.getX();
         room.mountDoomY = mountDoom.getY();

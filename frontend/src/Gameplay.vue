@@ -116,9 +116,14 @@ const CHAT_MODES = [
 function teamColor(side) {
   return side === 'Free Peoples' ? '#8fd0bd' : side ? '#ee9a78' : ''
 }
-const hostRoster = computed(() => roster.filter(party => !party.expansion || playerCount.value === 8))
-const hostTeamUnits = computed(() => hostRoster.value
-  .filter(party => party.team === 'Free Peoples').reduce((sum, party) => sum + party.units, 0))
+const hostRoster = computed(() => roster
+  .filter(party => !party.expansion || playerCount.value === 8)
+  .map(party => ({ ...party, units: party.id === 'frodo' && !revised.value ? 3 : party.units * 2 })))
+
+function armySummary(parties) {
+  const total = team => parties.filter(p => p.team === team).reduce((sum, p) => sum + (p.initialUnits ?? p.units), 0)
+  return `Free Peoples ${total('Free Peoples')} · Sauron's Forces ${total("Sauron's Forces")} units`
+}
 const rulesOpen = ref(false)
 // The illustrated walkthrough: shown once to each player when their campaign starts.
 const tutorialKey = () => game.value?.rulesVersion >= 2 ? 'wotr-fires-seen' : 'wotr-tutorial-seen'
@@ -563,9 +568,6 @@ function seatLeader(seat) {
     ? selectedRepresentative.value : seat.name
 }
 const seatCount = computed(() => game.value?.seats?.length || 6)
-const teamUnits = computed(() =>
-  (game.value?.seats || []).filter(seat => seat.team === 'Free Peoples')
-    .reduce((sum, seat) => sum + seat.initialUnits, 0))
 
 // One die per army unit; a leader standing alone still rolls one. Risk-style battles stop at three
 // dice attacking and two defending.
@@ -2108,7 +2110,7 @@ onBeforeUnmount(() => {
         </template>
         <h3>Movement</h3>
         <ul>
-          <li>Movement points reset each round (Hobbits 14, everyone else 12).</li>
+          <li>Movement points reset each round. The Ring-bearer gets {{ game?.parties?.find(p => p.id === 'frodo')?.movementMax ?? (revised || playerCount === 8 ? 13 : 11) }} points. Other leaders start at 12 before abilities.</li>
           <li>Miles per point: plains 15, forest 10, mountains 7.5, volcanic ground 6, along a river 10. Each river crossing costs 1 extra point.</li>
           <li>Ending a move in mountains or on volcanic ground hides your party from the other team and the host's map. Forest hides you half the time. Meeting an enemy reveals both parties.</li>
         </ul>
@@ -2395,7 +2397,7 @@ onBeforeUnmount(() => {
             <strong>{{ party.name }}</strong><span>{{ party.army }} · {{ party.units }}/{{ party.units }} · {{ party.start }}</span>
           </div>
         </div>
-        <p class="host-summary">{{ playerCount }} parties · {{ playerCount }} strongholds · {{ hostTeamUnits }} army units per team</p>
+        <p class="host-summary">{{ playerCount }} parties · {{ playerCount }} strongholds · {{ armySummary(hostRoster) }}</p>
         <button class="gold-button create-game-button" type="button" :disabled="isSubmitting || !hostName.trim() || !mapPlaces.length" @click="hostGame">
           {{ isSubmitting ? 'Creating lobby…' : 'Create lobby' }}
         </button>
@@ -2526,7 +2528,7 @@ onBeforeUnmount(() => {
         <button type="button" :disabled="isSubmitting" @click="addBot(null, 'hard')">Hard</button>
         <button v-if="aiBots" type="button" :disabled="isSubmitting" @click="addBot(null, 'ai')">AI</button>
       </div>
-      <p class="lobby-footnote">{{ seatCount }} parties · {{ teamUnits }} army units per team {{ game.rulesVersion >= 2 ? '· Fires of Middle-earth' : '' }}</p>
+      <p class="lobby-footnote">{{ seatCount }} parties · {{ armySummary(game.seats) }} {{ game.rulesVersion >= 2 ? '· Fires of Middle-earth' : '' }}</p>
       <button v-if="isHost" class="gold-button start-campaign-button" type="button" :disabled="isSubmitting || !allSeatsTaken" @click="startCampaign">
         {{ isSubmitting ? 'Starting…' : '⚔　Start campaign' }}
       </button>

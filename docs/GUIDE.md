@@ -102,8 +102,8 @@ set a display name, map scale and player count, and share the generated game
 code or link. **6 players** is the classic game; **8 players** adds the
 expansion: the Elves (Free Peoples, from Lothlórien) and the Ringwraiths
 (Sauron's Forces, led by the Witch-king from Minas Morgul), each with 6 units
-and a home stronghold with a garrison of 4. Leaders start with 4 to 8 units
-(Frodo and Khamûl 4, Théoden and Saruman 6, Aragorn and Sauron 8).
+and a home stronghold with a garrison of 4. In new games the Hobbits start with 3 units in Classic and 4 in Fires of Middle-earth
+(Khamûl 4, Théoden and Saruman 6, Aragorn and Sauron 8).
 
 Each player's first campaign opens on a seven-page illustrated tutorial
 (`frontend/src/WotrTutorial.vue`), also behind **How to play** (**?** on phones).
@@ -174,7 +174,10 @@ Turn order is shuffled once when the campaign starts and kept every round.
 Map character and city icons tile when locations overlap; select an icon to
 toggle its information. To battle, move onto an enemy party or stronghold, then
 choose **Attack**; see [Battles](#battles) for the dice.
-Starting armies: Hobbits 4, Rohan 6, Fellowship 8, Easterlings 4, Uruk-hai 6, Orcs 8
+The Ring-bearer has 11 movement points in six-player Classic and 13 in eight-player Classic
+and Fires of Middle-earth. Existing campaigns keep their original pace and escort.
+
+Starting armies: Hobbits 3 in Classic or 4 in Fires, Rohan 6, Fellowship 8, Easterlings 4, Uruk-hai 6, Orcs 8
 (expansion: Elves 6, Ringwraiths 6).
 Garrisons: The Shire 2, Rohan 4, Gondor 6, Rhûn 2, Barad-dûr 6, Isengard 4. Armies and garrisons
 [win units back](#winning-units-back). Games from before that keep half these numbers, and nothing regrows.

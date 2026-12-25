@@ -94,6 +94,26 @@ class PartyTest {
         return names;
     }
 
+    @Test void newLobbiesSetTheEscortAndPaceWithoutChangingOtherArmies() throws Exception {
+        for (int players : List.of(6, 8)) {
+            for (boolean fires : List.of(false, true)) {
+                Browser host = browser("games", null);
+                JsonNode game = host.call("POST", "", Map.of("playerName", "Ana", "players", players, "signals", fires));
+                assertEquals(200, host.status);
+                JsonNode saved = json.readTree(games.findById(game.get("code").asText()).orElseThrow().getState());
+                assertEquals(players, saved.get("parties").size());
+                for (JsonNode party : saved.get("parties")) {
+                    boolean bearer = party.get("id").asText().equals("frodo");
+                    int pace = bearer ? (fires || players == 8 ? 13 : 11) : 12;
+                    assertEquals(pace, party.get("movementMax").asInt());
+                    assertEquals(pace, party.get("movementRemaining").asInt());
+                    if (bearer) assertEquals(fires ? 4 : 3, party.get("initialUnits").asInt());
+                    assertEquals(party.get("initialUnits"), party.get("units"));
+                }
+            }
+        }
+    }
+
     @Test void theHostTakesEveryoneThroughAllThreeCampaigns() throws Exception {
         Browser[] all = finished();
         Browser host = all[0], ana = all[1], ben = all[2], cat = all[3];
