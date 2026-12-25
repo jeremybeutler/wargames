@@ -72,6 +72,8 @@ public class ThronesGameController {
         room.chatMode = ChatService.mode(request.chatMode());
         // The original Kingsroad hosting flag selects the twelve-round Council variant.
         room.rulesVersion = request.linked() ? WesterosRoutes.VERSION : WesterosRoutes.CLASSIC;
+        room.riskBattles = true;
+        game.useReplenishing(room);
         room.clock.minutes = TurnClock.DEFAULT_MINUTES;
         save(room);
         SeatSessions.issue(http, response, API_PATH, room.code, SeatSessions.HOST_SEAT, secret);
@@ -326,6 +328,7 @@ public class ThronesGameController {
 
     private void finishBot(Room room, House bot) {
         int round = room.round;
+        game.finishAttack(room);
         if (bot.trouble != null) {
             game.settleTrouble(room,bot,false);
             game.afterAction(room,bot.id);
@@ -351,7 +354,8 @@ public class ThronesGameController {
         bots.deadline(room.code,due,code -> timeout(code,round,seat,due));
         if (!"campaign".equals(room.status) || !room.winners.isEmpty()) return;
         if (game.turnOrder(room).isEmpty()) return;
-        if (clock.effectiveBot(seat,game.current(room).bot) != null) bots.schedule(room.code, this::playBotTurn, room.lastBattle == null ? null : room.lastBattle.id);
+        if (clock.effectiveBot(seat,game.current(room).bot) != null) bots.schedule(room.code, this::playBotTurn, room.lastBattle == null ? null : room.lastBattle.id,
+            room.riskBattles ? room.freshClashes : 1);
     }
 
     @PostMapping("/{code}/start")
@@ -448,7 +452,21 @@ public class ThronesGameController {
     @PostMapping("/{code}/press")
     @Transactional
     public ThronesView press(@PathVariable String code, HttpServletRequest http) {
-        return act(code,http,game::press);
+        return act(code,http,game::press,false);
+    }
+
+    /** Calls off a Risk-style attack that could still be pressed. */
+    @PostMapping("/{code}/stop")
+    @Transactional
+    public ThronesView stop(@PathVariable String code, HttpServletRequest http) {
+        return act(code, http, game::stopAttack, false);
+    }
+
+    /** Leaves units in a castle just captured. */
+    @PostMapping("/{code}/hold")
+    @Transactional
+    public ThronesView hold(@PathVariable String code, @RequestBody CountRequest request, HttpServletRequest http) {
+        return act(code, http, (room, house) -> game.hold(room, house, request.count() == null ? 0 : request.count()));
     }
 
     @PostMapping("/{code}/recruit")
@@ -502,7 +520,11 @@ public class ThronesGameController {
         House house = seatHouse(room, seat);
         room.clock.requireControl(seat);
         rules(() -> {
-            if (ownTurn) game.requireTurn(room, house);
+            if (ownTurn) {
+                game.requireTurn(room, house);
+                // Doing anything but press an attack ends it.
+                game.finishAttack(room);
+            }
             action.accept(room, house);
             game.afterAction(room, house.id);
         });
@@ -608,11 +630,12 @@ public class ThronesGameController {
                 ThronesRules.house(house.id).power(), house.recruitedThisTurn, house.screamers, house.bot,
                 ThronesRules.isDead(house.id), house.forged, started && house.alive && game.sworn(room, house),
                 show ? Travel.March.view(house.march, own == null || !game.friendly(room, own.id, house.id)) : null,
-                house == own ? Travel.Trouble.view(house.trouble) : null, show && house.shaken, show ? house.weary : 0);
+                house == own ? Travel.Trouble.view(house.trouble, room.riskBattles) : null, show && house.shaken, show ? house.weary : 0,
+                house.initialUnits);
         }).toList();
         List<CastleView> castles = room.castles.stream().map(castle -> new CastleView(castle.id, castle.name, castle.kind,
             castle.region, castle.x, castle.y, castle.owner, castle.units, castle.initialUnits, castle.great, castle.port,
-            castle.owner.equals(castle.heldBy) ? castle.heldTurns : 0, ThronesRules.musterCap(castle.name, castle.kind)))
+            castle.owner.equals(castle.heldBy) ? castle.heldTurns : 0, ThronesGame.musterCap(room, castle)))
             .toList();
         ThronesRules.Fate fate = room.fate == null ? null : ThronesRules.fate(room.fate);
         List<String> events = room.events.size() > 120 ? room.events.subList(room.events.size() - 120, room.events.size())
@@ -630,7 +653,11 @@ public class ThronesGameController {
             map.places().stream().map(place -> new PlaceView(place.name(), place.kind(), place.x(), place.y(),
                 place.region())).toList(), room.chatMode == null ? ChatService.TEXT : room.chatMode, room.rulesVersion,
             own == null ? null : room.access.stops.get(own.id), room.truces.stream().filter(p -> p.through() == 0 || p.through() >= room.round).toList(), room.clock.view(seat),
-            game.routes.board(game,room,own));
+            game.routes.board(game,room,own), room.riskBattles,
+            own != null && own == active && room.winners.isEmpty() ? game.attackOptions(room, own) : List.of(),
+            room.winners.isEmpty() ? game.pressView(room, own) : null, room.replenish,
+            own != null && own == active && room.winners.isEmpty() ? game.regrouping(room, own) : 0,
+            room.winners.isEmpty() ? game.holdView(room, own) : null);
     }
 
     // ------------------------------------------------------------------ table talk (ChatService)
@@ -748,7 +775,7 @@ public class ThronesGameController {
                      Double movementRemaining, double movementMax, boolean powerUsed, int oathbreakerUntil, int lockedUntil,
                      List<String> dragons, int income, long castles, String power, int recruitedThisTurn,
                      boolean screamers, String bot, boolean dead, boolean forged, boolean sworn,
-                     Travel.MarchView march, Travel.TroubleView trouble, boolean shaken, int weary) {}
+                     Travel.MarchView march, Travel.TroubleView trouble, boolean shaken, int weary, int initialUnits) {}
     record CastleView(String id, String name, String kind, String region, double x, double y, String owner, int units,
                       int initialUnits, boolean great, boolean port, int heldTurns, int musterCap) {}
     record CoalitionView(String id, List<String> members, int sinceRound) {}
@@ -760,6 +787,8 @@ public class ThronesGameController {
                        List<CoalitionView> coalitions, List<InviteView> invites, FateView fate, int totalCastles,
                        boolean wallBreached, boolean iceDragon, List<String> winners,
                        String winnerText, List<String> events, BattleLog lastBattle, List<double[]> wall,
-                       List<String> turnOrder, int recruitCost, List<PlaceView> places, String chatMode, int rulesVersion, GameAccess.Stop stop, List<ThronesState.Truce> truces, TurnClock.View clock, WesterosRoutes.Board board) {}
+                       List<String> turnOrder, int recruitCost, List<PlaceView> places, String chatMode, int rulesVersion, GameAccess.Stop stop, List<ThronesState.Truce> truces, TurnClock.View clock, WesterosRoutes.Board board,
+                       boolean riskBattles, List<ThronesGame.AttackOption> attackOptions, ThronesGame.PressView press,
+                       boolean replenish, int regroup, Reinforcements.HoldView hold) {}
     record PlaceView(String name, String kind, double x, double y, String region) {}
 }

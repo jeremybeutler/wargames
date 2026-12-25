@@ -81,6 +81,7 @@ final class ThronesBot {
 
     private void play() {
         try {
+            leaveGarrison();
             spend();
             if (attackHere()) {
                 finish();
@@ -142,6 +143,7 @@ final class ThronesBot {
             House target = enemies.get(0);
             if (odds(target) < threshold()) return false;
             act(() -> game.attack(room, bot, target.id));
+            pressOn();
             return true;
         }
         Castle castle = ThronesGame.castleAt(room, bot.x, bot.y);
@@ -150,21 +152,55 @@ final class ThronesBot {
         double chance = odds(castle);
         if (chance < threshold() && !(castle.units == 0 && chance > 0.3)) return false;
         act(() -> game.attack(room, bot, castle.id));
+        pressOn();
         if (myTurn() && bot.breach != null && bot.gold >= ThronesGame.PRESS_COST && odds(castle) >= threshold())
             tryAct(() -> game.press(room,bot));
         return true;
     }
 
-    private double threshold() {
-        return hard ? 0.55 : 0.2 + random.nextDouble() * 0.25;
+    /** Presses a Risk-style attack while it still looks good, but never with only the leader left standing. */
+    private void pressOn() {
+        while (myTurn() && bot.units > 0 && game.pressable(room, bot)) {
+            House enemy = ThronesGame.livingHouse(room, room.attack.targetId);
+            Castle castle = enemy != null ? null : ThronesGame.castleAt(room, bot.x, bot.y);
+            double odds = enemy != null ? odds(enemy) : odds(castle);
+            // With nobody left defending, one good clash finishes it, and only a unit is at stake.
+            boolean lastBlow = (enemy != null ? enemy.units : castle.units) == 0 && odds > 0.3;
+            if (!lastBlow && odds < (hard ? 0.45 : threshold())) return;
+            act(() -> game.press(room, bot));
+        }
+        leaveGarrison();
     }
 
+    /** Leaves part of the army to hold a castle it has just taken. */
+    private void leaveGarrison() {
+        if (myTurn() && room.hold != null && room.hold.holderId.equals(bot.id)) {
+            act(() -> game.hold(room, bot, Reinforcements.botLeaves(bot.units)));
+        }
+    }
+
+    private double threshold() {
+        return hard ? room.riskBattles ? 0.49 : 0.55 : 0.2 + random.nextDouble() * 0.25;
+    }
+
+    /** How good a fight looks, from 0 to 1 (see {@link #worth}). */
     private double odds(House enemy) {
+        if (room.riskBattles) return worth(game, room, bot, enemy, null);
         return Battle.winChance(game.dice(room, bot), 0, game.dice(room, enemy), 0, random);
     }
 
     private double odds(Castle castle) {
+        if (room.riskBattles) return worth(game, room, bot, null, castle);
         return Battle.winChance(game.dice(room, bot), 0, Math.max(1, castle.units), 0, random);
+    }
+
+    /**
+     * A whole Risk-style attack trades several units, so it is worth the enemy's share of the losses
+     * to expect, or the chance to win outright if that is better.
+     */
+    static double worth(ThronesGame game, Room room, House attacker, House enemy, Castle castle) {
+        Battle.Odds odds = game.odds(room, attacker, enemy, castle);
+        return Math.max(odds.trade(), odds.win());
     }
 
     // ------------------------------------------------------------------ where to go
@@ -179,6 +215,8 @@ final class ThronesBot {
                     return new double[]{c.x,c.y};
             }
         }
+        double[] refuge = refuge();
+        if (refuge != null) return refuge;
         List<Goal> goals = new ArrayList<>();
         boolean canCrossWater = WesterosRoutes.enabled(room) || !bot.dragons.isEmpty() || "greyjoy".equals(bot.id);
         for (Castle castle : room.castles) {
@@ -199,7 +237,7 @@ final class ThronesBot {
         Goal best;
         if (hard) {
             best = goals.stream()
-                .filter(goal -> goal.odds() >= 0.5)
+                .filter(goal -> goal.odds() >= (room.riskBattles ? 0.49 : 0.5))
                 .max(Comparator.comparingDouble(goal -> goal.value() * goal.odds()
                     / (1 + ThronesMap.distance(bot.x, bot.y, goal.x(), goal.y()) / 10)))
                 .orElse(null);
@@ -212,6 +250,21 @@ final class ThronesBot {
                 .orElse(null);
         }
         return best == null ? null : new double[] {best.x(), best.y()};
+    }
+
+    /**
+     * Where a worn-down army goes to regroup, or null while it can fight on. A hard bot falls back at half
+     * strength, an easy one with no units left. Once there, either stays until it is whole.
+     */
+    private double[] refuge() {
+        if (!room.replenish || bot.units >= bot.initialUnits) return null;
+        if (game.regrouping(room, bot) > 0) return new double[] {bot.x, bot.y};
+        if (bot.units > (hard ? bot.initialUnits / 2 : 0)) return null;
+        return room.castles.stream().filter(castle -> game.friendly(room, bot.id, castle.owner) && room.houses.stream()
+                .noneMatch(enemy -> enemy.alive && !enemy.hidden && enemy != bot && !game.allied(room, bot.id, enemy.id)
+                    && ThronesGame.castleAt(room, enemy.x, enemy.y) == castle))
+            .min(Comparator.comparingDouble(castle -> ThronesMap.distance(bot.x, bot.y, castle.x, castle.y)))
+            .map(castle -> new double[] {castle.x, castle.y}).orElse(null);
     }
 
     /** With no fight worth taking, back to the closest castle of its own, where gold becomes troops. */
