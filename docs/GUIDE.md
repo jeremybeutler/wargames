@@ -170,6 +170,11 @@ in mountains or volcanic ground are hidden from the other team and from the
 host's screen; forest and Mount Doom use a coin flip. (The Ring-bearer is an
 exception; see [The Ring's burden](#the-rings-burden).) The character panel
 previews the segment and crossing costs before a move is confirmed.
+To plan a move on your turn, drag your own icon to where you want to go and let
+go, or press **Move** and tap the map. Letting go on a party, a stronghold or
+Mount Doom aims exactly at it; letting go on your own icon or off the map calls
+it off.
+Nothing moves until you confirm.
 Turn order is shuffled once when the campaign starts and kept every round.
 Map character and city icons tile when locations overlap; select an icon to
 toggle its information. To battle, move onto an enemy party or stronghold, then
@@ -384,8 +389,8 @@ it; the button of that name opens it again, with a link to the full rules. In sh
   castles start with small garrisons (2, or 3 for great seats and cities) so the
   map can be taken.
 - **Both new campaign modes use the Kingsroad.**
-  - March once a turn from one named place to a linked one, by land or sea. No movement points, and no
-    trouble on the road. Storms close sea routes. Greyjoy sails between southern ports; dragons fly two links.
+  - March once a turn from one named place to a linked one, by land or sea. Drag your army onto a shining
+    stop, tap it, or pick its card, then press March. No movement points, and no trouble on the road. Storms close sea routes. Greyjoy sails between southern ports; dragons fly two links.
   - Each army of the Dead stops growing at 16 units (8 in older games).
   - **Only in Great Council mode**, the Council meets when round 12 ends. If nobody has won, it crowns the side missing the
     fewest great seats (of 4 alone, 6 for two allies), then the most castles per house, then the most gold
@@ -400,8 +405,8 @@ it; the button of that name opens it again, with a link to the full rules. In sh
   a row the castle pays 1 more gold. A castle that changes hands starts again; the
   castle's map card shows how long it has been held and what comes next.
 - **Legacy movement** in games saved before named routes works as in War of the Ring, with snow, desert, rivers,
-  mountains, forest and Valyria's volcanic ground. Tap the map to plan a march;
-  the bubble shows the cost. Armies sail from port to port, using the whole turn.
+  mountains, forest and Valyria's volcanic ground. Drag your own army to where you want to go,
+  or tap the map, to plan a march; the bubble shows the cost and nothing moves until you confirm. Armies sail from port to port, using the whole turn.
   The Greyjoys sail from any coast, and dragons fly. The Wall can only be crossed
   through a castle you or a partner hold. Attack buttons show your odds.
   Roads and rivers work as in War of the Ring (see [Roads and rivers](#roads-and-rivers)),

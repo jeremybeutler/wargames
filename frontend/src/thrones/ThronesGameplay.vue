@@ -20,6 +20,7 @@ import PressCard from '../PressCard.vue'
 import HoldCard from '../HoldCard.vue'
 import { FLANK_REACH, TACTICS, chanceLine, clashTracker, diceLine, usableTactic, withTactic } from '../tactics.js'
 import { fromHere, march, pickWay, svgPoints, wildTrack } from '../march.js'
+import { useRouteDrag } from '../routeDrag.js'
 import AudioMenu from '../AudioMenu.vue'
 import { playSound } from '../sounds.js'
 import { setMusicScene } from '../music.js'
@@ -279,6 +280,7 @@ const exits = computed(() => (board.value?.options || []).map(option => ({
 const route = computed(() => exits.value.find(p => p.name === routeName.value))
 const breach = computed(() => castles.value.find(c => c.id === board.value?.breach))
 watch(() => [game.value?.code,board.value?.here,own.value?.id].join('|'), () => { routeName.value = '' })
+const STOP_RADIUS = 1.9
 function routeLine(a,b) {
   const start = placesByName.value.get(a), end = placesByName.value.get(b)
   return 'M' + start.x + ',' + start.y + 'L' + end.x + ',' + end.y
@@ -289,15 +291,15 @@ function pickRoute(x,y) {
   return !!p
 }
 const stepHint = computed(() => {
-  if (board.value && canMove.value) return board.value.here + (exits.value.length ? ' · Choose a destination' : ' · Routes closed')
+  if (board.value && canMove.value) return board.value.here + (exits.value.length ? ' · Drag to a shining stop, or choose one' : ' · Routes closed')
   if (pressing.value) return 'Your attack can go on. Press it, or stop here.'
   if (breach.value && !own.value.attacksLeft) return 'The walls are breached.'
   if (regroup.value && !attackTargets.value.length) return `Your army can regroup: end your turn here without attacking to win back ${plural(regroup.value, 'unit')}.`
   switch (step.value) {
     case 'fight': return 'An enemy is where you stand. Attack, or move on first if you still can.'
     case 'move': return canRecruit.value
-      ? 'Tap anywhere on the map to march there, or raise troops here first.'
-      : 'Tap anywhere on the map to march there. Tap a castle or army to go straight to it.'
+      ? 'Drag your army to where you want to march, or tap the map. You can raise troops here first.'
+      : 'Drag your army to where you want to march, or tap the map. Pick a castle or army to go straight to it.'
     case 'troops': return "You're in your own castle. Raise troops before ending your turn."
     default: return 'Nothing left to do this turn.'
   }
@@ -673,7 +675,7 @@ function focusOn(x, y, zoom = mapZoom.value) {
   cameraTimer = window.setTimeout(() => { if (!battleShown.value && !clash.value) cameraMoving.value = false }, 950)
 }
 watch(() => [game.value?.activeHouse, active.value?.x, active.value?.y], () => {
-  if (!following.value || view.value !== 'game' || over.value || battleShown.value || clash.value || destination.value || pointers.size) return
+  if (dragLine.value || !following.value || view.value !== 'game' || over.value || battleShown.value || clash.value || destination.value || pointers.size) return
   const house = active.value
   if (!house || house.x === null || house.x === undefined) return
   window.requestAnimationFrame(() => focusOn(house.x, house.y, openingZoom()))
@@ -686,13 +688,44 @@ function centerOnOwn() {
     y: (0.5 - own.value.y / 100) * mapWorld.value.offsetHeight * mapZoom.value,
   })
 }
+// Dragging your own army plans a march to wherever it is let go, or to the linked stop it is let go on.
+const { line: dragLine, pressIcon } = useRouteDrag({
+  world: mapWorld,
+  canMove,
+  markers: computed(() => [...markers.value, ...exits.value.map(stop => ({ key: `stop:${stop.name}`, x: stop.x, y: stop.y }))]),
+  origin: () => (own.value && own.value.x !== null ? { x: own.value.x, y: own.value.y } : null),
+  ownIcon: '.marker.mine .army-token',
+  controls: '.zoom-controls, .toasts, .marker-info, .move-bubble',
+  onStart() {
+    previewRequest += 1
+    cancelMove()
+    routeName.value = ''
+    selectedMarker.value = ''
+    cameraMoving.value = false
+  },
+  onDrop(target) {
+    if (board.value) {
+      // Anywhere in a stop's shining circle will do.
+      const reach = stop => Math.hypot(stop.x - target.x, stop.y - target.y)
+      const [nearest] = [...exits.value].sort((a, b) => reach(a) - reach(b))
+      routeName.value = nearest && reach(nearest) <= STOP_RADIUS ? nearest.name : ''
+      return
+    }
+    // As with a tap, a castle or army where you already stand is not somewhere to march.
+    if (target.key && same(target.x, target.y, own.value.x, own.value.y)) return
+    chooseDestination({ x: target.x, y: target.y })
+  },
+  onCancel: cancelMove,
+})
 function onPointerDown(event) {
+  const onOwnIcon = !pointers.size && pressIcon(event)
   if ((event.pointerType === 'mouse' && event.button !== 0) || event.target.closest?.('.zoom-controls, .marker, .marker-info, .move-bubble, .toasts')) return
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
   gesturing.value = true
   try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* pointer already gone */ }
   if (pointers.size === 1) {
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, pan: { ...mapPan.value }, moved: false }
+    // A finger just beside your army drags the army, not the map; a second finger can still pinch.
+    if (!onOwnIcon) drag = { id: event.pointerId, x: event.clientX, y: event.clientY, pan: { ...mapPan.value }, moved: false }
   } else if (pointers.size === 2) {
     const [a, b] = [...pointers.values()]
     pinch = { distance: Math.hypot(a.x - b.x, a.y - b.y), center: stageOffset((a.x + b.x) / 2, (a.y + b.y) / 2), zoom: mapZoom.value, pan: { ...mapPan.value } }
@@ -1179,7 +1212,7 @@ const legacyGuide = [
   { icon: 'castle', title: 'Hold the whole map',
     text: 'Win by holding every castle on the map, alone or with your coalition. Being the last side standing wins too.' },
   { icon: 'march', title: 'Your turn',
-    text: 'Tap the map to march, through the wilds or along a road or river. Fight whatever stands where you end up. Raise troops in your own castles with gold. Then end your turn.' },
+    text: 'Drag your army or tap the map to march, through the wilds or along a road or river. Fight whatever stands where you end up. Raise troops in your own castles with gold. Then end your turn.' },
   { icon: 'pact', title: 'Join forces',
     text: "Open Houses to invite other houses. Partners can't attack each other, see each other's armies, defend together and win together. You can leave, but you'll be an oathbreaker for 3 rounds." },
   { icon: 'snow', title: 'The Long Night',
@@ -1191,7 +1224,7 @@ const battleGuide = computed(() => (replenish.value ? `${PRESS_GUIDE} ${REGROUP_
 const baseGuide = computed(() => risk.value ? legacyGuide.map(card => card.icon === 'march' ? { ...card, text: `${card.text} ${battleGuide.value}` }
   : card.icon === 'snow' ? { ...card, text: card.text.replace('+1 on every die', '+1 on their highest die') } : card) : legacyGuide)
 const GUIDE = computed(() => modern.value ? baseGuide.value.map((card,i) =>
-  linked.value && card.icon==='march' ? {...card,text:`Choose a shining route or a destination card. March one stop, fight there and recruit at your castles. ${risk.value ? battleGuide.value : 'Keep two gold to press a winning siege.'}`} : i===0 ? {...card,title:'Hold the great seats',text:goalText.value} : card.icon==='pact' ? {...card,text:pactText} : card) : baseGuide.value)
+  linked.value && card.icon==='march' ? {...card,text:`Drag your army onto a shining stop, or tap it or its card. March one stop, fight there and recruit at your castles. ${risk.value ? battleGuide.value : 'Keep two gold to press a winning siege.'}`} : i===0 ? {...card,title:'Hold the great seats',text:goalText.value} : card.icon==='pact' ? {...card,text:pactText} : card) : baseGuide.value)
 function openGuide() {
   guideStep.value = 0
   guideOpen.value = true
@@ -1602,12 +1635,12 @@ onBeforeUnmount(() => {
                 <template v-if="planning">
                   <g v-for="p in exits" :key="p.name" :class="{ chosen:route===p }" :opacity="route && route!==p ? .18 : 1">
                     <path :d="routeLine(board.here,p.name)" />
-                    <circle :cx="p.x" :cy="p.y" r="1.9" />
+                    <circle :cx="p.x" :cy="p.y" :r="STOP_RADIUS" />
                   </g>
                 </template>
               </svg>
               <template v-if="planning">
-                <button v-for="p in exits.filter(e => !e.castle)" :key="p.name" type="button" class="waystone"
+                <button v-for="p in exits.filter(e => !e.castle)" :key="p.name" type="button" class="waystone" :data-marker="`stop:${p.name}`"
                   :aria-label="p.name" :style="{left:pct(p.x),top:pct(p.y)}" @click.stop="routeName=p.name">◆</button>
               </template>
               <svg v-if="moveWays.length && destination" class="move-ways" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
@@ -1620,6 +1653,10 @@ onBeforeUnmount(() => {
                   <polyline class="way-edge" :points="svgPoints(wayTrack(way))" />
                   <polyline class="way-line" :points="svgPoints(wayTrack(way))" />
                 </g>
+              </svg>
+              <svg v-if="dragLine" class="route-drag" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <line class="route-drag-edge" v-bind="dragLine" />
+                <line class="route-drag-line" v-bind="dragLine" />
               </svg>
               <svg v-if="game.stop || chosenWay?.complete === false" class="travel-trails" viewBox="0 0 100 100" preserveAspectRatio="none" style="pointer-events:none">
                 <template v-if="chosenWay?.complete === false">
@@ -1639,12 +1676,12 @@ onBeforeUnmount(() => {
               <span v-for="marker in markers" :key="marker.key" class="marker" :class="[marker.kind, { selected: selectedMarker === marker.key, travelling: marker.travelling,
                 active: marker.kind === 'house' && marker.house.id === game.activeHouse, mine: marker.kind === 'house' && marker.house.id === game.ownHouseId }]"
                 :style="marker.style">
-                <button v-if="marker.kind === 'house'" type="button" class="army-token" :class="{ ally: allied(own?.id, marker.house.id), dragons: marker.house.dragons?.length }"
+                <button v-if="marker.kind === 'house'" type="button" class="army-token" :data-marker="marker.key" :class="{ ally: allied(own?.id, marker.house.id), dragons: marker.house.dragons?.length }"
                   :style="houseStyle(marker.house.id)" :aria-label="`${marker.house.leader} of ${marker.house.name}`" @click.stop="onMarkerClick(marker)">
                   <img v-if="hasPortrait(marker.house.leader)" :src="`/portraits/thrones/${portraitSlug(marker.house.leader)}.webp`" alt="" @error="portraitMissing(marker.house.leader)" />
                   <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path :d="sigil(marker.house.id)" /></svg>
                 </button>
-                <button v-else type="button" class="castle-token"
+                <button v-else type="button" class="castle-token" :data-marker="marker.key"
                   :class="{ great: marker.castle.great, capital: marker.castle.kind === 'capital', minor: minorCastle(marker.castle),
                     ours: mySide.includes(marker.castle.owner), dead: isDead(marker.castle.owner) }"
                   :style="{ '--house': houseColor(marker.castle.owner) }"
@@ -2058,7 +2095,8 @@ button.chip.season:hover { border-color: #8a7b5c; }
 .army-token { width: 30px; height: 30px; display: grid; place-items: center; overflow: hidden; border: 2px solid #d9b26a !important; border-radius: 50%;
   background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--house) 75%, #fff), var(--house) 70%);
   box-shadow: 0 0 0 1px rgba(0,0,0,.75), 0 3px 10px rgba(0,0,0,.7); }
-.army-token img { width: 100%; height: 100%; object-fit: cover; }
+/* No pointer events: the browser would drag the picture instead of the army. */
+.army-token img { width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
 .army-token svg { width: 18px; height: 18px; fill: none; stroke: var(--house-ink); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .army-token.dragons { box-shadow: 0 0 0 1px rgba(0,0,0,.75), 0 0 0 3px #c8392bcc, 0 0 14px #e0473a99; }
 .army-token.ally { box-shadow: 0 0 0 1px rgba(0,0,0,.75), 0 0 10px rgba(244,220,156,.4), 0 3px 10px rgba(0,0,0,.7); }
@@ -2085,6 +2123,11 @@ button.chip.season:hover { border-color: #8a7b5c; }
 }
 .move-ways, .travel-trails { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .move-ways polyline, .travel-trails polyline { vector-effect: non-scaling-stroke; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+/* The line from your party to the pointer while you drag a march. */
+.route-drag { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.route-drag line { vector-effect: non-scaling-stroke; stroke-linecap: round; }
+.route-drag-edge { stroke: var(--cine-void); stroke-width: calc(7px * var(--marker-scale, 1)); }
+.route-drag-line { stroke: var(--cine-gold-hi); stroke-width: calc(3px * var(--marker-scale, 1)); }
 .move-ways g { opacity: .5; --way: #e8dcc0; }
 .move-ways g.chosen { opacity: 1; }
 .move-ways .way-road, .way-picker .way-road { --way: #e0b25c; }
