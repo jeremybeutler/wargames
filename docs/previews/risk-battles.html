@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en" data-portraits="../../frontend/public/portraits/">
+<head>
+<meta charset="utf-8">
+<title>Risk-style battles</title>
+<meta name="claude:search" content="Playable preview of Risk-style dice battles for two fantasy war map games. Pick a battle, roll up to three dice against two, then press the attack or stop, and compare the odds with the current rules. Dark, gold-trimmed look over painted maps. Also known as a combat prototype or dice battle simulator.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0b0a0d;--panel:#17141a;--raise:#211c24;--ink:#efe6d2;--mute:#b8ae9a;--gold:#d9b26a;--hi:#f4dc9c;--ember:#e0703c;--line:#3d342a;--you:#6fb3a2;--foe:#d8643f}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 'DM Sans',system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Cinzel,Georgia,serif;line-height:1.12;color:var(--hi);margin:0;text-wrap:balance}
+h1{font-size:clamp(28px,4.4vw,42px)}h2{font-size:clamp(22px,3vw,30px)}h3{font-size:17px}
+p{margin:6px 0;max-width:68ch}
+header,main,.band{max-width:1240px;margin:auto;padding:clamp(16px,2.4vw,30px) max(16px,3vw)}
+header{padding-bottom:8px;display:flex;flex-wrap:wrap;gap:12px 28px;align-items:end;justify-content:space-between}
+header p{color:var(--mute);margin-bottom:0}
+main{padding-top:10px;display:grid;grid-template-columns:minmax(0,1.9fr) minmax(0,1fr);gap:22px;align-items:start}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+button{font:700 15px 'DM Sans',sans-serif;min-height:44px;padding:9px 16px;border-radius:8px;border:1px solid #6b5535;background:#1d1920;color:var(--ink);cursor:pointer}
+button:hover:not(:disabled){border-color:var(--hi)}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+[aria-pressed=true],[aria-checked=true]{background:var(--gold);color:#1b1408;border-color:var(--gold)}
+#scenes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}#scenes button{padding:8px 10px;line-height:1.2}
+.stage{position:relative;overflow:hidden;border:1px solid #6b5535;border-radius:12px;background:#120f13;margin-top:12px;isolation:isolate}
+.stage::before{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(#0b0a0d70,#0b0a0de8 78%),var(--map) center/cover}
+.where{text-align:center;padding:16px 16px 0;font:700 clamp(18px,2.4vw,24px) Cinzel,Georgia,serif;color:var(--hi);text-shadow:0 2px 8px #000}
+.where small{display:block;font:500 14px 'DM Sans',sans-serif;color:var(--ink)}
+.field{display:grid;grid-template-columns:minmax(0,1fr) minmax(200px,auto) minmax(0,1fr);gap:10px;align-items:center;padding:14px clamp(10px,2vw,26px)}
+.side{text-align:center;transition:opacity .4s,filter .4s}
+.side.fell{opacity:.45;filter:grayscale(1)}
+.face{width:clamp(76px,12vw,128px);aspect-ratio:1;border-radius:50%;border:4px solid var(--c);background:#241f28;margin:auto;display:grid;place-items:center;overflow:hidden;box-shadow:0 6px 24px #000a}
+.face img{width:100%;height:100%;object-fit:cover}
+.face svg{width:60%;fill:var(--hi)}
+.side strong{display:block;margin-top:8px;font:700 clamp(15px,1.9vw,19px) Cinzel,Georgia,serif}
+.side small{color:var(--mute);font-size:14px}
+.pips{display:flex;flex-wrap:wrap;justify-content:center;gap:4px;margin:8px auto 0;max-width:150px;min-height:16px}
+.pips i{width:12px;height:16px;border-radius:3px 3px 7px 7px;background:var(--c);border:1px solid #0008}
+.pips i.lost{background:none;border:1px dashed #b7ad99}
+.pips em{font-style:normal;font-size:13px;color:var(--mute)}
+.dice{display:grid;gap:8px;justify-items:center;min-height:200px;align-content:center}
+.pair{display:grid;grid-template-columns:auto 46px auto;gap:8px;align-items:center;justify-items:center}
+.pair span{font-size:13px;color:var(--ink);text-align:center;line-height:1.15}
+.die{position:relative;width:52px;height:52px;padding:8px;border-radius:10px;display:grid;grid-template:repeat(3,1fr)/repeat(3,1fr);background:linear-gradient(145deg,#fffaf0,#d9caa7);box-shadow:0 3px 10px #000a}
+.die i{width:9px;height:9px;border-radius:50%;place-self:center;background:#20160a}
+.die.foe{background:linear-gradient(145deg,#e67a53,#8f2f1b)}.die.foe i{background:#fff3e6}
+.die.lost{opacity:.42}
+.die.won{outline:3px solid var(--hi);outline-offset:2px}
+.die.idle{background:none;border:2px dashed #8c7a5a;box-shadow:none}
+.die.small{width:30px;height:30px;padding:4px;border-radius:6px;opacity:.55}.die.small i{width:5px;height:5px}
+.die b{position:absolute;right:-9px;top:-9px;background:#15100a;color:var(--hi);border:1px solid var(--gold);border-radius:9px;font-size:13px;padding:0 5px;line-height:18px}
+.rest{display:flex;flex-wrap:wrap;gap:5px 6px;align-items:center;justify-content:center;font-size:13px;color:var(--mute)}
+.say{text-align:center;margin:0 auto;padding:0 16px 12px;max-width:60ch;min-height:60px;font-size:17px;text-wrap:balance}
+.act{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;padding:14px 16px;background:#0b0a0dcc;border-top:1px solid var(--line)}
+.act button{min-height:52px;flex:0 1 auto}
+.go{background:linear-gradient(#f0cf83,#c79a48);color:#1b1408;border-color:#f4dc9c;font-size:16px;padding-inline:22px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-top:14px}
+aside .panel:first-child{margin-top:0}
+ol,ul{margin:8px 0 0;padding-left:20px}li{margin:6px 0}
+.pick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:10px}
+.pick button{text-align:left;padding:9px 11px;line-height:1.25;font-size:15px}
+.pick button span{display:block;font-weight:400;font-size:13px;margin-top:3px}
+.step{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0}
+.step div{display:flex;align-items:center;gap:6px}.step output{min-width:28px;text-align:center;font-weight:700;font-size:18px}
+.step button{width:44px;padding:0;font-size:20px}
+.tick{display:flex;gap:10px;align-items:flex-start;padding:9px 0;cursor:pointer;min-height:44px}
+.tick input{width:20px;height:20px;margin:2px 0 0;flex:none;accent-color:var(--gold)}
+.tick span span{display:block;color:var(--mute);font-size:14px}
+.versus{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:26px;margin-top:16px}
+.meter{display:grid;grid-template-columns:68px minmax(0,1fr) 58px;gap:8px;align-items:center;margin-top:8px;font-size:15px}
+.meter u{display:block;height:18px;border-radius:4px;background:#2a242c;overflow:hidden}
+.meter u i{display:block;height:100%;background:#85796a}.meter.new u i{background:var(--gold)}
+.meter b{text-align:right}
+table{width:100%;border-collapse:collapse;margin-top:12px}
+th,td{text-align:left;vertical-align:top;padding:9px 14px 9px 0;border-top:1px solid var(--line)}
+th{color:var(--mute);font-weight:500;border-top:0}td:first-child{font-weight:700;width:29%}td:nth-child(2){color:var(--mute);width:31%}
+.note{color:var(--mute);font-size:15px}
+[hidden]{display:none!important}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}.pick{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){#scenes{grid-template-columns:repeat(2,minmax(0,1fr))}.field{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px 8px;align-items:start}.dice{grid-column:1/-1;grid-row:2;min-height:150px}.versus{grid-template-columns:minmax(0,1fr);gap:18px}.act button{flex:1 1 100%}
+ .stack thead{display:none}.stack tr{display:block;border-top:1px solid var(--line);padding:9px 0}.stack td{display:block;width:auto!important;border:0;padding:1px 0}.stack td:nth-child(2)::before{content:'Today: '}.stack td:nth-child(3)::before{content:'New: ';color:var(--hi)}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Risk-style battles</h1><p>You attack. Try a few, change the numbers, and see what each rule does to the odds.</p></div>
+  <div class="row" id="games" role="group" aria-label="Game"></div>
+</header>
+<main>
+  <div>
+    <div class="row" id="scenes" role="group" aria-label="Battle"></div>
+    <section class="stage" id="stage" aria-label="Battle">
+      <div class="where" id="where"></div>
+      <div class="field"><div class="side" id="you"></div><div class="dice" id="dice"></div><div class="side" id="foe"></div></div>
+      <p class="say" id="say" aria-live="polite"></p>
+      <div class="act" id="act"></div>
+    </section>
+    <section class="panel"><h3>How will you attack?</h3><div class="pick" id="tactics" role="group" aria-label="Tactic"></div></section>
+  </div>
+  <aside>
+    <section class="panel"><h3>How a battle works</h3>
+      <ol>
+        <li>Roll one die per unit, up to three. They roll up to two.</li>
+        <li>Highest die meets highest, then second meets second. The lower die loses a unit. Defenders win ties.</li>
+        <li>After each clash, press the attack or stop. If you lose more than they do, the attack is over for this turn.</li>
+        <li>A bonus is added to your highest die only. Extra dice are rolled too, and you keep your best.</li>
+        <li>With no units left you still roll one die. Lose that and you fall.</li>
+        <li>An attack that takes the Ring-bearer’s last unit ends there. Only a fresh attack can take their life.</li>
+      </ol>
+    </section>
+    <section class="panel"><h3>Change the battle</h3>
+      <div class="step"><span id="youLabel"></span><div><button id="aLess" aria-label="Fewer attackers">−</button><output id="aCount"></output><button id="aMore" aria-label="More attackers">+</button></div></div>
+      <div class="step"><span id="foeLabel"></span><div><button id="dLess" aria-label="Fewer defenders">−</button><output id="dCount"></output><button id="dMore" aria-label="More defenders">+</button></div></div>
+      <label class="tick" id="powerRow"><input type="checkbox" id="power"><span id="powerText"></span></label>
+    </section>
+  </aside>
+</main>
+<section class="band"><h2 id="vsTitle"></h2><p class="note" id="vsNote"></p><div class="versus" id="versus"></div></section>
+<section class="band"><h2 id="changeTitle"></h2><p class="note" id="changeNote"></p><table class="stack"><thead><tr><th>Rule</th><th>Today</th><th>New</th></tr></thead><tbody id="changes"></tbody></table></section>
+<script src="risk-rules.js"></script>
+<script>{
+const R = RiskRules, $ = id => document.getElementById(id)
+const calm = matchMedia('(prefers-reduced-motion:reduce)').matches
+const wait = ms => new Promise(done => setTimeout(done, calm ? 0 : ms))
+const d6 = () => Math.floor(Math.random() * 6) + 1
+const plural = (n, word = 'unit') => `${n} ${word}${n === 1 ? '' : 's'}`
+const pct = x => x > 0 && x < .01 ? '<1%' : x < 1 && x > .99 ? '>99%' : Math.round(x * 100) + '%'
+const TOWER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h3v2h3V3h4v2h3V3h3v6l-2 2v10h-4v-4a2 2 0 0 0-4 0v4H6V11L4 9z"/></svg>'
+
+// a/d: the proposed bonuses. ta/td: the same thing under today's rules.
+const GAMES = {
+  ring: { name: 'War of the Ring', map: 'risk-middle-earth.webp', scenes: [
+    { tab: 'Saruman at Edoras', where: 'The siege of Edoras', you: ['Saruman', 'saruman', '#d8643f', 'Uruk-hai'], foe: ['Edoras', '', '#6fb3a2', 'Garrison'], attack: 3, defense: 2,
+      power: { name: 'The Voice of Saruman', text: 'Once a game: −2 on their highest die for this attack.', d: { bonus: -2 }, td: { fewer: 2 } } },
+    { tab: 'Théoden meets Saruman', where: 'Battle in the Gap of Rohan', army: true, you: ['Théoden', 'theoden', '#6fb3a2', 'Riders of Rohan'], foe: ['Saruman', 'saruman', '#d8643f', 'Uruk-hai'], attack: 3, defense: 3,
+      power: { name: 'Forth Eorlingas!', text: 'Once a game: +2 on your highest die for this attack.', a: { bonus: 2 }, ta: { each: 2 } } },
+    { tab: 'Aragorn at Isengard', where: 'The siege of Isengard', you: ['Aragorn', 'aragorn', '#6fb3a2', 'Fellowship'], foe: ['Isengard', '', '#d8643f', 'Garrison'], attack: 4, defense: 2,
+      power: { name: 'Army of the Dead', text: 'Once a game: 3 extra dice for this attack. Keep your best three.', a: { extra: 3 }, ta: { extra: 3 } } },
+    { tab: 'Khamûl finds Frodo', where: 'Battle near Weathertop', army: true, ring: true, note: 'Hunter of the Ring: +2 on your highest die', a: { bonus: 2 }, d: { spared: true }, ta: { each: 2 },
+      you: ['Khamûl', 'khamul', '#d8643f', 'Easterlings'], foe: ['Frodo', 'frodo', '#6fb3a2', 'Hobbits'], attack: 2, defense: 2 },
+  ], changes: [
+    ['Théoden, Forth Eorlingas!', '+2 on every die', '+2 on the highest die, for the whole attack'],
+    ['Aragorn, Army of the Dead', '3 extra dice', '3 extra dice for the whole attack, keep the best three'],
+    ['Saruman, The Voice', 'The defender rolls 2 fewer dice', '−2 on the defender’s highest die, for the whole attack'],
+    ['Éowyn, against the Nazgûl', '+2 on every die', '+2 on the highest die'],
+    ['Khamûl, against the Ring-bearer', '+2 on every die', '+2 on the highest die'],
+    ['Éomer, after moving', '+1 on every die', '+1 on the highest die'],
+    ['Gimli, against strongholds', '+1 on every die', '+1 on the highest die'],
+    ['Legolas', '+1 on every die', '+1 on the highest die'],
+    ['Pippin, on a friendly stronghold', '+2 on every defence die', '+2 on the highest defence die'],
+    ['Gandalf, You shall not pass', 'The first battle Gandalf loses costs nothing', 'The first clash that goes against Gandalf costs nothing'],
+    ['Witch-king', 'Enemies get −1 on every die', 'Enemies get −1 on their highest die'],
+    ['The Eye, when the burden is full', '−1 on every die for the Ring-bearer', '−1 on the Ring-bearer’s highest die'],
+    ['Defending in Mordor', '−1 on every die', '−1 on the highest die'],
+    ['Trouble on the road', '1 fewer die in the next battle', '−1 on the highest die in the next battle'],
+    ['Enemies on Mount Doom, before the Ring is destroyed', 'Each fights the Ring-bearer once', 'Each fights the Ring-bearer one clash'],
+    ['Attacking the Ring-bearer', 'One attack a turn', 'Pressed like any other, but the attack that takes the last unit can’t also take their life'],
+  ], same: 'Everyone else’s abilities stay as they are. Bonuses add up, but never past 2 either way.' },
+  throne: { name: 'The Iron Throne', map: 'risk-westeros.webp', scenes: [
+    { tab: 'Ned at Riverrun', where: 'The siege of Riverrun', you: ['Ned Stark', 'thrones/ned-stark', '#a9b8c2', 'House Stark'], foe: ['Riverrun', '', '#8b877b', 'Garrison'], attack: 3, defense: 2 },
+    { tab: 'Daenerys at King’s Landing', where: 'The siege of King’s Landing', you: ['Daenerys', 'thrones/daenerys-targaryen', '#e0473a', 'House Targaryen'], foe: ['King’s Landing', '', '#8b877b', 'Garrison'], attack: 3, defense: 3,
+      power: { name: 'Bring Drogon', keep: true, text: '1 extra die, keep your best three. When a clash goes your way, dragonfire burns 1 more.', a: { extra: 1, toll: 1 }, ta: { extra: 2, toll: 1 } } },
+    { tab: 'Tywin at the Eyrie', where: 'The siege of the Eyrie', note: 'The Moon Door: a clash that goes against you costs 1 more', d: { toll: 1 }, td: { toll: 1 },
+      you: ['Tywin', 'thrones/tywin-lannister', '#d04a3f', 'House Lannister'], foe: ['The Eyrie', '', '#8b877b', 'Garrison'], attack: 4, defense: 2 },
+    { tab: 'Tywin meets Ned', where: 'Battle in the North', army: true, note: 'Winter Is Coming: Starks get +1 on their highest die in the North', d: { bonus: 1 }, td: { each: 1 },
+      you: ['Tywin', 'thrones/tywin-lannister', '#d04a3f', 'House Lannister'], foe: ['Ned Stark', 'thrones/ned-stark', '#a9b8c2', 'House Stark'], attack: 4, defense: 3 },
+  ], changes: [
+    ['Dragons', '2 extra dice each. In a siege, burn 1 more unit', '1 extra die each, keep the best. In a siege, a clash you win burns 1 more'],
+    ['Ice dragon', '2 extra dice for the Night King', '1 extra die, keep the best'],
+    ['Dothraki Screamers', 'Attack twice, +1 on every die', 'Attack twice, +1 on the highest die'],
+    ['Starks in the North, Martells in Dorne', '+1 on every defence die', '+1 on the highest defence die'],
+    ['Baratheons, against the Dead', '+1 on every die', '+1 on the highest die'],
+    ['Greyjoys, raiding the coast', '+1 on every die', '+1 on the highest die'],
+    ['Sworn allies', '+1 on every die', '+1 on the highest die'],
+    ['Red Wedding', '+2 on every die', '+2 on the highest die'],
+    ['Call to arms', '1 extra die', '1 extra die, keep the best three'],
+    ['Allies defending together', 'All their dice are added', 'All their units count, plus 1 extra die. Keep the best two'],
+    ['The Moon Door', 'A failed attack costs 2 units', 'A clash that goes against you costs 1 more unit'],
+    ['The Dead rising', '+1 unit for each battle won', '+1 unit for each attack in which they lose fewer units, not each clash'],
+    ['Trouble on the road', '1 fewer die in the next battle', '−1 on the highest die in the next battle'],
+    ['Pressing a siege', 'One more attack for 2 gold', 'Free, so the gold cost goes away'],
+  ], same: 'Wildfire, Shadow Assassin, the Viper’s Duel and Reaving stay as they are. Bonuses add up, but never past 2 either way.' },
+}
+const TACTICS = {
+  assault: { name: 'Assault', text: 'No bonus, no extra risk' },
+  charge: { name: 'Charge', text: '+1 on your highest die. A clash that goes against you costs 1 more', a: { bonus: 1 }, d: { toll: 1 }, ta: { each: 1 }, td: { toll: 1 } },
+  flank: { name: 'Flank', text: '1 extra die, keep your best three. Needs an ally close by', a: { extra: 1 }, td: { fewer: 1 } },
+  probe: { name: 'Probe', text: 'One clash with one die. Costs nothing if it fails', a: { limit: 1, safe: true }, ta: { each: -1, safe: true } },
+}
+
+let G = { game: 'ring', scene: 0 }
+const game = () => GAMES[G.game], scene = () => game().scenes[G.scene]
+const merge = (...parts) => parts.reduce((all, part) => { for (const key in part || {}) all[key] = key === 'safe' || key === 'spared' ? true : key === 'limit' ? part.limit : (all[key] || 0) + part[key]; return all }, {})
+
+/** Both sides' bonuses for an attack: proposed (attack, defense, options) and today's. */
+function setup(first) {
+  const s = scene(), t = TACTICS[G.tactic], p = G.power && (first || s.power?.keep) ? s.power : null
+  const most = G.tactic === 'probe' ? 1 : Infinity
+  return {
+    now: { attack: merge(s.a, t.a, p?.a), defense: merge(s.d, t.d, p?.d), options: { most } },
+    today: { attack: merge(s.ta, t.ta, p?.ta), defense: merge(s.td, t.td, p?.td) },
+  }
+}
+
+function reset(keepNumbers) {
+  const s = scene()
+  if (!keepNumbers) Object.assign(G, { attack0: s.attack, defense0: s.defense, power: Boolean(s.power?.keep), tactic: 'assault' })
+  Object.assign(G, { attack: G.attack0, defense: G.defense0, phase: 'ready', turn: 1, clash: 0, last: null, spent: false,
+    lostA: 0, lostD: 0, say: '' })
+  render()
+}
+
+// ------------------------------------------------------------------ playing
+
+async function strike(quick) {
+  if (G.phase === 'rolling') return
+  const s = scene(), sides = setup(!G.spent).now
+  if (!G.clash) Object.assign(G, { lostA: 0, lostD: 0 })
+  G.clash++
+  G.phase = 'rolling'
+  const result = R.clash({ attack: G.attack, defense: G.defense }, sides.attack, sides.defense, d6)
+  for (let spin = 0; spin < (calm ? 0 : quick ? 3 : 8); spin++) {
+    G.last = { ...result, rolling: true, attackRoll: result.attackRoll.map(d6), defenseRoll: result.defenseRoll.map(d6) }
+    render()
+    await wait(80)
+  }
+  G.attack = result.attack; G.defense = result.defense
+  G.lostA += result.attackerLost; G.lostD += result.defenderLost
+  G.last = { ...result, bonusA: sides.attack.bonus, bonusD: sides.defense.bonus }
+  const you = s.you[0], foe = s.foe[0]
+  const cost = result.attackerLost && result.defenderLost ? `You lost ${result.attackerLost} and they lost ${result.defenderLost}.`
+    : result.defenderLost ? `They lost ${plural(result.defenderLost)}.` : result.attackerLost ? `You lost ${plural(result.attackerLost)}.` : 'Nobody lost a unit.'
+  if (result.defenderFell) { G.phase = 'won'; G.say = s.army ? `${foe} has fallen.` : `${you} captured ${foe}!` }
+  else if (result.attackerFell) { G.phase = 'lost'; G.say = `${you} has fallen. ${foe} ${s.army ? 'stands' : 'holds'}.` }
+  else if (sides.options.most === 1) end(result.defenderLost ? `The probe worked. ${cost}` : 'The probe found nothing, and cost nothing.')
+  else if (result.slipped) end(`${cost} Frodo slips away. Only a fresh attack can take the Ring-bearer’s life.`)
+  else if (result.broken) end(`${cost} The attack is broken.`)
+  else { G.phase = 'press'; G.say = `${cost} Press the attack, or stop here?` }
+  render()
+}
+function end(text) { G.phase = 'over'; G.spent = true; G.say = text }
+async function pressOn() { do await strike(true); while (G.phase === 'press' && (await wait(420), G.phase === 'press')) }
+const ACTS = {
+  strike: () => strike(), all: pressOn, again: () => reset(true),
+  stop: () => { end('You pull back in good order. The units you lost stay lost.'); render() },
+  next: () => { Object.assign(G, { phase: 'ready', turn: G.turn + 1, clash: 0, last: null, say: '' }); render() },
+}
+
+// ------------------------------------------------------------------ drawing
+
+const SPOTS = { 1: [5], 2: [1, 9], 3: [1, 5, 9], 4: [1, 3, 7, 9], 5: [1, 3, 5, 7, 9], 6: [1, 3, 4, 6, 7, 9] }
+const die = (face, cls = '', bonus = 0) => `<div class="die ${cls}" role="img" aria-label="${face || 'not rolled'}${bonus ? ` ${bonus > 0 ? 'plus' : 'minus'} ${Math.abs(bonus)}` : ''}">${(SPOTS[face] || []).map(spot =>
+  `<i style="grid-area:${Math.ceil(spot / 3)}/${(spot - 1) % 3 + 1}"></i>`).join('')}${bonus ? `<b>${bonus > 0 ? '+' : '−'}${Math.abs(bonus)}</b>` : ''}</div>`
+const capped = bonus => Math.max(-R.MAX_BONUS, Math.min(R.MAX_BONUS, bonus || 0))
+
+function diceHtml() {
+  const last = G.last
+  if (!last) {
+    const sides = setup(!G.spent).now, a = R.attackPool(G.attack, sides.attack).roll, d = R.defensePool(G.defense, sides.defense).roll
+    return Array.from({ length: Math.max(a, d) }, (_, i) => `<div class="pair">${i < a ? die(0, 'idle') : '<i></i>'}<span>${i ? '' : 'against'}</span>${i < d ? die(0, 'idle') : '<i></i>'}</div>`).join('')
+  }
+  const rows = last.pairs.map((pair, i) => {
+    const won = pair.attackerWins, done = !last.rolling
+    return `<div class="pair">${die(last.attackRoll[i], done ? (won ? 'won' : 'lost') : '', done && !i ? capped(last.bonusA) : 0)}<span>${done ? (won ? 'You win' : pair.attack === pair.defense ? 'Tie: they hold' : 'They win') : ''}</span>${die(last.defenseRoll[i], 'foe ' + (done ? (won ? 'lost' : 'won') : ''), done && !i ? capped(last.bonusD) : 0)}</div>`
+  })
+  const met = last.pairs.length, rest = [...last.attackRoll.slice(met).map(face => die(face, 'small')), ...last.defenseRoll.slice(met).map(face => die(face, 'small foe'))]
+  return rows.join('') + (rest.length ? `<div class="rest">${rest.join('')}<span>not used</span></div>` : '')
+}
+function sideHtml([name, face, , army], units, lost, role, fell) {
+  const image = face ? `<img src="${document.documentElement.dataset.portraits + face}.webp" alt="">` : TOWER
+  return `<div class="face">${image}</div><strong>${name}</strong><small>${army} · ${role}</small><div class="pips" role="img" aria-label="${plural(units)} left">${'<i></i>'.repeat(units)}${'<i class="lost"></i>'.repeat(lost)}${units || fell ? '' : '<em>last stand</em>'}</div>`
+}
+const button = (id, act, text, cls = '') => `<button id="${id}" data-act="${act}" class="${cls}">${text}</button>`
+
+function render() {
+  const s = scene(), sides = setup(!G.spent), { attack, defense, options } = sides.now, focus = document.activeElement?.id
+  const locked = G.phase !== 'ready' || G.clash > 0, target = s.army ? `beat ${s.foe[0]}` : 'take it'
+  $('stage').style.setProperty('--map', `url(${game().map})`)
+  $('games').innerHTML = Object.entries(GAMES).map(([key, item]) => `<button id="g-${key}" data-game="${key}" aria-pressed="${key === G.game}">${item.name}</button>`).join('')
+  $('scenes').innerHTML = game().scenes.map((item, i) => `<button id="s-${i}" data-scene="${i}" aria-pressed="${i === G.scene}">${item.tab}</button>`).join('')
+  $('where').innerHTML = `${s.where}<small>Turn ${G.turn}${s.note ? ` · ${s.note}` : ''}</small>`
+  for (const [id, who, units, lost, role, fell] of [['you', s.you, G.attack, G.lostA, 'attacking', G.phase === 'lost'], ['foe', s.foe, G.defense, G.lostD, 'defending', G.phase === 'won']]) {
+    $(id).style.setProperty('--c', who[2]); $(id).classList.toggle('fell', fell); $(id).innerHTML = sideHtml(who, units, lost, role, fell)
+  }
+  $('dice').innerHTML = diceHtml()
+
+  const odds = ['ready', 'press'].includes(G.phase) ? R.attackOdds(G.attack, G.defense, attack, defense, options) : null
+  const chance = odds && (odds.win ? `${pct(odds.win)} to ${target} this turn` : 'can’t finish it this turn')
+  $('say').textContent = G.phase === 'ready' ? `You roll ${plural(R.attackPool(G.attack, attack).roll, 'die').replace('dies', 'dice')} against ${R.defensePool(G.defense, defense).roll}.`
+    : G.phase === 'rolling' ? 'Rolling…'
+    : G.say
+  $('act').innerHTML = {
+    ready: button('go', 'strike', `Attack · ${chance}`, 'go'),
+    rolling: '<button id="go" class="go" disabled>Rolling…</button>',
+    press: button('go', 'strike', `Press the attack · ${chance}`, 'go') + button('stop', 'stop', 'Stop here') + button('all', 'all', 'Press to the end'),
+    over: button('go', 'next', 'Your next turn', 'go') + button('again', 'again', 'Start over'),
+    won: button('go', 'again', 'Fight it again', 'go'),
+    lost: button('go', 'again', 'Try again', 'go'),
+  }[G.phase]
+
+  $('tactics').innerHTML = Object.entries(TACTICS).map(([key, item]) => {
+    const no = key === 'charge' && !s.army
+    return `<button id="t-${key}" data-tactic="${key}" aria-pressed="${key === G.tactic}" ${no || locked ? 'disabled' : ''}>${item.name}<span>${no ? 'Walls break a charge: armies only' : item.text}</span></button>`
+  }).join('')
+  $('youLabel').textContent = `${s.you[0]}’s units`; $('foeLabel').textContent = s.army ? `${s.foe[0]}’s units` : 'Garrison'
+  $('aCount').textContent = G.attack0; $('dCount').textContent = G.defense0
+  $('aLess').disabled = G.attack0 < 1; $('dLess').disabled = G.defense0 < 1; $('aMore').disabled = G.attack0 > 11; $('dMore').disabled = G.defense0 > 11
+  $('powerRow').hidden = !s.power
+  if (s.power) $('powerText').innerHTML = `${s.power.name}<span>${s.power.text}</span>`
+  $('power').checked = Boolean(G.power); $('power').disabled = locked || (G.spent && !s.power?.keep)
+  if (G.phase !== 'rolling') compareHtml(s)
+  if (focus) { const next = $(focus) || $('go'); if (next && next !== document.activeElement && !next.disabled) next.focus({ preventScroll: true }) }
+}
+
+function compareHtml(s) {
+  const first = setup(true), later = setup(false), a = G.attack0, d = G.defense0
+  const oldWay = R.todaySiege(a, d, first.today, later.today), newWay = R.riskSiege(a, d, first.now, later.now)
+  const nowTurn = R.attackOdds(a, d, first.now.attack, first.now.defense, first.now.options).win
+  const oldTurn = d ? 0 : R.todayRoll(Math.max(1, a) + (first.today.attack.extra || 0), 1, first.today.attack.each, first.today.defense.each)
+  const longest = Math.max(oldWay.turns, newWay.turns), goal = s.army ? `Beating ${s.foe[0]}` : `Taking ${s.foe[0]}`
+  $('vsTitle').textContent = `${goal} with ${plural(a)}`
+  $('vsNote').textContent = `Exact odds against ${plural(d)}, attacking once every turn with no reinforcements. ${TACTICS[G.tactic].name === 'Assault' ? '' : `Using ${TACTICS[G.tactic].name}.`}`
+  const meter = (label, share, value, cls = '') => `<div class="meter ${cls}"><span>${label}</span><u><i style="width:${(share * 100).toFixed(1)}%"></i></u><b>${value}</b></div>`
+  const verb = s.army ? 'win' : 'take it'
+  $('versus').innerHTML = [
+    [`Chance to ${verb} in one turn`, oldTurn, nowTurn, pct(oldTurn), pct(nowTurn)],
+    [`Chance to ${verb} in the end`, oldWay.win, newWay.win, pct(oldWay.win), pct(newWay.win)],
+    ['Average turns until it’s settled', oldWay.turns / longest, newWay.turns / longest, oldWay.turns.toFixed(1), newWay.turns.toFixed(1)],
+  ].map(([title, was, now, wasText, nowText]) => `<div><h3>${title}</h3>${meter('Today', was, wasText)}${meter('New', now, nowText, 'new')}</div>`).join('')
+}
+function changesHtml() {
+  $('changeTitle').textContent = `What changes in ${game().name}`
+  $('changeNote').textContent = game().same
+  $('changes').innerHTML = game().changes.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join('')}</tr>`).join('')
+}
+
+// ------------------------------------------------------------------ controls
+
+const load = (key, index = 0) => { if (G.phase === 'rolling') return; G.game = key; G.scene = index; changesHtml(); reset() }
+document.addEventListener('click', event => {
+  const hit = event.target.closest('button')
+  if (!hit || hit.disabled || G.phase === 'rolling') return
+  const { act, game: key, scene: index, tactic } = hit.dataset
+  if (act) ACTS[act]()
+  else if (key) { history.replaceState(null, '', '#' + key); load(key) }
+  else if (index) load(G.game, +index)
+  else if (tactic) { G.tactic = tactic; render() }
+  else if (/^[ad](Less|More)$/.test(hit.id)) { G[hit.id[0] === 'a' ? 'attack0' : 'defense0'] += hit.id.endsWith('More') ? 1 : -1; reset(true) }
+})
+document.addEventListener('change', event => {
+  if (event.target.id === 'power') G.power = event.target.checked
+  // A rule change starts the battle again, so a half-fought one never mixes two rules.
+  if (G.phase !== 'rolling') reset(true)
+})
+addEventListener('hashchange', () => { const key = location.hash.slice(1); if (GAMES[key] && key !== G.game) load(key) })
+load(GAMES[location.hash.slice(1)] ? location.hash.slice(1) : 'ring')
+}</script>
+</body>
+</html>

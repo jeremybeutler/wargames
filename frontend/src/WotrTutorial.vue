@@ -6,6 +6,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 const props = defineProps({
   team: { type: String, default: '' },
   fires: Boolean,
+  /** The game has Risk-style battles. */
+  risk: Boolean,
 })
 const emit = defineEmits(['close', 'rules'])
 
@@ -55,9 +57,17 @@ const classic = [
 ]
 
 const STEPS = computed(() => {
-  if (!props.fires) return classic
   const steps = [...classic]
-  steps[3] = { ...steps[3], text: 'After a normal march, attack an enemy or stronghold at your destination. Roll a die per unit. The defender wins ties. The loser loses one unit.' }
+  if (props.risk) {
+    steps[1] = { ...steps[1], text: 'Movement points are how far you can go this turn. Units are your strength in battle: up to three of them roll dice when you attack, and up to two when you defend. If your leader loses with no units left, they fall for good.' }
+    steps[3] = { ...steps[3], title: 'Roll, then press the attack',
+      text: 'End your move on an enemy or an enemy stronghold to attack. Roll up to three dice against their two. Highest meets highest, and each lower die loses a unit. Ties go to the defender. Then press on or stop: the attack ends when you lose more than they do.',
+      tip: 'Charge for +1 on your highest die (risky), Flank for an extra die when a teammate is close, or Probe for one safe clash.' }
+    steps[4] = { ...steps[4], text: 'Press until a stronghold\'s walls stand empty, then win once more to take it. Strongholds are where the Shadow\'s victory is counted.' }
+    steps[5] = { ...steps[5], text: `${steps[5].text} An attack that takes the Ring-bearer's last unit can't also take their life.` }
+  }
+  if (!props.fires) return steps
+  if (!props.risk) steps[3] = { ...steps[3], text: 'After a normal march, attack an enemy or stronghold at your destination. Roll a die per unit. The defender wins ties. The loser loses one unit.' }
   steps[6] = { ...steps[6], text: 'Choose End turn when you are done. Lighting a beacon ends your turn immediately. If you stopped partway, tap Continue beside the remaining miles next turn.' }
   steps.splice(2, 1, {
     scene: 'move', eyebrow: 'Step 1 · Move',
@@ -152,9 +162,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           <g class="dice def"><rect x="211" y="44" width="26" height="26" rx="5" /><rect x="244" y="44" width="26" height="26" rx="5" /></g>
           <g class="pips def"><text x="224" y="63">5</text><text x="257" y="63">2</text></g>
           <text class="vs" x="160" y="63" text-anchor="middle">vs</text>
-          <text class="total win" x="80" y="100" text-anchor="middle">13</text>
-          <text class="total" x="240" y="100" text-anchor="middle">7</text>
-          <text class="verdict" x="160" y="132" text-anchor="middle">The defender loses a unit</text>
+          <template v-if="risk">
+            <text class="total win" x="80" y="100" text-anchor="middle">6 beats 5</text>
+            <text class="total win" x="240" y="100" text-anchor="middle">4 beats 2</text>
+            <text class="verdict" x="160" y="132" text-anchor="middle">The defender loses 2 units</text>
+          </template>
+          <template v-else>
+            <text class="total win" x="80" y="100" text-anchor="middle">13</text>
+            <text class="total" x="240" y="100" text-anchor="middle">7</text>
+            <text class="verdict" x="160" y="132" text-anchor="middle">The defender loses a unit</text>
+          </template>
         </svg>
 
         <!-- Strongholds: walls empty, then the banner changes -->

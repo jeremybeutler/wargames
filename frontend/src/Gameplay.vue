@@ -15,7 +15,9 @@ import { setMusicScene } from './music.js'
 import TacticPicker from './TacticPicker.vue'
 import WotrTutorial from './WotrTutorial.vue'
 import { forgetGame } from './lastGame'
-import { FLANK_REACH, TACTICS, usableTactic } from './tactics.js'
+import ClashScene from './ClashScene.vue'
+import PressCard from './PressCard.vue'
+import { FLANK_REACH, TACTICS, chanceLine, clashTracker, diceLine, usableTactic } from './tactics.js'
 import QRCode from 'qrcode'
 import TableTalk from './TableTalk.vue'
 import { fromHere, march, pickWay, svgPoints, wildTrack } from './march.js'
@@ -361,6 +363,21 @@ const allyNear = computed(() => Boolean(ownParty.value && ownParty.value.x !== n
 function targetTactic(target) {
   return usableTactic(tactic.value, { againstWalls: target?.kind === 'city', allyNear: allyNear.value })
 }
+// Risk-style battles: the server says what each target takes and how likely it is.
+const risk = computed(() => Boolean(game.value?.riskBattles))
+const attackOption = target => (game.value?.attackOptions || []).find(option => option.targetId === target?.id)
+function attackChance(target) {
+  const option = attackOption(target)
+  const used = targetTactic(target)
+  return option?.tactics[used] ? chanceLine(option.goal, option.tactics[used], used) : ''
+}
+function attackDetail(target) {
+  const odds = attackOption(target)?.tactics[targetTactic(target)]
+  if (odds) return `Your ${diceLine(odds.attackDice)} against ${diceLine(odds.defenseDice)} · ${attackChance(target)}`
+  return `${target.label} · your ${attackDice(ownParty.value)} vs ${target.defenseDice ?? '?'} ${target.defenseDice === 1 ? 'die' : 'dice'}`
+}
+/** The attack this player may press right now, once its last clash has played. */
+const pressing = computed(() => (isMyTurn.value && !game.value?.winner && !clash.value && game.value?.press) || null)
 const contactTargets = computed(() => {
   if (!ownParty.value || !isMyTurn.value) return []
   const defenders = visibleParties.value.filter(party =>
@@ -381,7 +398,7 @@ const contactTargets = computed(() => {
       id: city.id,
       label: `${city.name} · garrison ${garrison(city)}`,
       name: city.name,
-      defenseDice: Math.max(1, city.units ?? 0),
+      defenseDice: defenseDice({ units: city.units ?? 0 }),
       kind: 'city',
     }))
 })
@@ -534,18 +551,19 @@ const teamUnits = computed(() =>
   (game.value?.seats || []).filter(seat => seat.team === 'Free Peoples')
     .reduce((sum, seat) => sum + seat.initialUnits, 0))
 
-// One die per army unit; a leader standing alone still rolls one.
-function partyDice(party) {
+// One die per army unit; a leader standing alone still rolls one. Risk-style battles stop at three
+// dice attacking and two defending.
+function partyDice(party, most) {
   if (party?.units === null || party?.units === undefined) return null
-  return Math.max(1, party.units)
+  return Math.max(1, risk.value ? Math.min(most, party.units) : party.units)
 }
 
 function attackDice(party) {
-  return partyDice(party)
+  return partyDice(party, 3)
 }
 
 function defenseDice(party) {
-  return partyDice(party)
+  return partyDice(party, 2)
 }
 
 function sameMapPoint(x1, y1, x2, y2) {
@@ -1253,6 +1271,16 @@ async function attack(targetId) {
   await submitAction('attack', { characterId: ownParty.value.id, targetId, tactic: targetTactic(target) })
 }
 
+async function pressAttack() {
+  if (ownParty.value) await submitAction('press', { characterId: ownParty.value.id })
+}
+
+async function stopAttack() {
+  if (!ownParty.value) return
+  await submitAction('stop', { characterId: ownParty.value.id })
+  if (!error.value) closeClash()
+}
+
 async function endTurn() {
   if (!ownParty.value) return
   await submitAction('end-turn', { characterId: ownParty.value.id })
@@ -1390,6 +1418,56 @@ function battleScene(log) {
   }
 }
 
+/** The camera dives to the battlefield (TV mode already follows the action itself). */
+function diveTo(scene) {
+  if (!following.value || !mapWorld.value || scene.x === null || tvMode.value) return
+  savedCamera = savedCamera || { zoom: mapZoom.value, pan: { ...mapPan.value } }
+  cameraMoving.value = true
+  focusMapOn(scene.x, scene.y, isCompact.value ? 2.6 : 2.2)
+}
+
+function returnCamera() {
+  if (savedCamera && mapWorld.value) {
+    mapZoom.value = savedCamera.zoom
+    mapPan.value = clampMapPan(savedCamera.pan, savedCamera.zoom)
+  }
+  savedCamera = null
+  window.setTimeout(() => { cameraMoving.value = false }, 900)
+}
+
+// ---------- Risk-style battles: one scene for the whole attack, a clash at a time ----------
+const clash = ref(null)
+const clashes = clashTracker()
+
+function playClashes(log, from) {
+  if (clash.value?.log.id === log.id) {
+    clash.value = { ...clash.value, log }
+    return
+  }
+  const scene = battleScene(log)
+  const party = id => (game.value?.parties || []).find(item => item.id === id)
+  const color = team => (team === 'Free Peoples' ? '#6fb3a2' : '#d8643f')
+  const image = name => (hasPortrait(name) ? portraitUrl(name) : '')
+  const carries = id => id === 'frodo' && game.value?.ringHolder === 'frodo'
+  clash.value = {
+    log, from,
+    title: `${scene.stronghold ? 'The siege of' : 'Battle near'} ${scene.place || 'the wilds'}`,
+    attacker: { name: log.attacker, role: `${party(log.attackerId)?.army || ''} · attacking`, image: image(log.attacker), color: color(scene.attackerTeam) },
+    defender: { name: log.defender, role: scene.stronghold ? 'Garrison · defending' : `${party(log.defenderId)?.army || ''} · defending`,
+      image: scene.stronghold ? '' : image(log.defender), color: color(scene.defenderTeam), castle: scene.stronghold },
+    mine: scene.viewer || '',
+    bearer: carries(log.attackerId) ? 'attacker' : carries(log.defenderId) ? 'defender' : '',
+    commands: log.attackerId === ownParty.value?.id,
+  }
+  diveTo(scene)
+}
+
+function closeClash() {
+  if (!clash.value) return
+  clash.value = null
+  returnCamera()
+}
+
 function playBattle(log) {
   clearBattleTimers()
   const sceneId = ++battleSceneCount
@@ -1408,12 +1486,7 @@ function playBattle(log) {
     finishBattleScene()
     return
   }
-  // The camera dives to the battlefield (TV mode already follows the action itself).
-  if (following.value && mapWorld.value && scene.x !== null && !tvMode.value) {
-    savedCamera = savedCamera || { zoom: mapZoom.value, pan: { ...mapPan.value } }
-    cameraMoving.value = true
-    focusMapOn(scene.x, scene.y, isCompact.value ? 2.6 : 2.2)
-  }
+  diveTo(scene)
   playSound('drums')
   const at = (ms, step) => battleTimers.push(window.setTimeout(() => { if (battleOverlay.value && battleSceneCount === sceneId) step() }, ms))
   at(BATTLE_BEATS.faceoff, () => { battleOverlay.value.phase = 'faceoff' })
@@ -1496,12 +1569,7 @@ function skipBattle() {
 function closeBattle() {
   clearBattleTimers()
   battleOverlay.value = null
-  if (savedCamera && mapWorld.value) {
-    mapZoom.value = savedCamera.zoom
-    mapPan.value = clampMapPan(savedCamera.pan, savedCamera.zoom)
-  }
-  savedCamera = null
-  window.setTimeout(() => { cameraMoving.value = false }, 900)
+  returnCamera()
 }
 
 /** Unit pips for one side: filled before the battle, with the one lost this battle marked. */
@@ -1584,23 +1652,34 @@ watch(() => [game.value?.code, game.value?.status, isCompact.value, mapWorld.val
   requestAnimationFrame(centerOnOwnParty)
 })
 
-watch(() => [game.value?.code, game.value?.lastBattle?.id], ([gameCode, battleId]) => {
+/** A party that marched into the fight arrives on the map before the dice roll. */
+function afterMarch(show) {
+  const now = performance.now()
+  const marching = travelTrails.value.reduce((wait, trail) => Math.max(wait, trail.start + trail.duration - now), 0)
+  window.clearTimeout(battleAfterMarchTimer)
+  if (marching > 0) battleAfterMarchTimer = window.setTimeout(show, marching + 350)
+  else show()
+}
+
+watch(() => [game.value?.code, game.value?.lastBattle?.id, game.value?.lastBattle?.clashes?.length, game.value?.lastBattle?.open], ([gameCode, battleId]) => {
   if (!gameCode) return
   if (gameCode !== seenBattleGame) {
     // Don't replay a battle that happened before this screen opened.
     seenBattleGame = gameCode
     seenBattleId = battleId ?? null
+    clashes.seen(game.value.lastBattle)
+    return
+  }
+  const battle = game.value.lastBattle
+  if (battle?.clashes?.length) {
+    const from = clashes.fresh(battle)
+    if (from >= 0) afterMarch(() => playClashes(game.value?.lastBattle?.id === battle.id ? game.value.lastBattle : battle, from))
+    else if (clash.value?.log.id === battle.id) clash.value = { ...clash.value, log: battle }
     return
   }
   if (battleId && battleId !== seenBattleId) {
     seenBattleId = battleId
-    // A party that marched into the fight arrives on the map before the dice roll.
-    const battle = game.value.lastBattle
-    const now = performance.now()
-    const marching = travelTrails.value.reduce((wait, trail) => Math.max(wait, trail.start + trail.duration - now), 0)
-    window.clearTimeout(battleAfterMarchTimer)
-    if (marching > 0) battleAfterMarchTimer = window.setTimeout(() => playBattle(battle), marching + 350)
-    else playBattle(battle)
+    afterMarch(() => playBattle(battle))
   }
 })
 let battleAfterMarchTimer = 0
@@ -1707,7 +1786,7 @@ watch(error, text => {
 const victoryDismissed = ref('')
 const victoryScreen = computed(() => {
   const current = game.value
-  if (!current?.winner || battleOverlay.value || victoryDismissed.value === current.code) return null
+  if (!current?.winner || battleOverlay.value || clash.value || victoryDismissed.value === current.code) return null
   if (!['campaign', 'character'].includes(currentView.value)) return null
   const winner = current.winner
   const ownTeam = ownParty.value?.team
@@ -1762,11 +1841,11 @@ function recapEntry(text) {
     const rivers = match[4] ? ` · ${match[4]} river${match[4] === '1' ? '' : 's'}` : ''
     return { kind: 'move', icon: '➜', who: match[1], what: 'moved', detail: `${Math.round(Number(match[2]))} mi${rivers}` }
   }
-  match = text.match(/^(.+?) attacked (.+?): (.+?) vs\. (.+?)\. (.+)$/)
+  match = text.match(/^(.+?) (attacked|pressed the attack on) (.+?): (.+?) vs\. (.+?)\. (.+)$/)
   if (match) {
-    const fell = /was defeated\.$/.test(match[5])
-    return { kind: fell ? 'fall' : 'battle', icon: '⚔', who: match[1], what: `attacked ${match[2]}`,
-      detail: `${match[5].replace(/\.$/, '')} · rolled ${match[3]} vs ${match[4]}` }
+    const fell = /was defeated\.$/.test(match[6])
+    return { kind: fell ? 'fall' : 'battle', icon: '⚔', who: match[1], what: `${match[2]} ${match[3]}`,
+      detail: `${match[6].replace(/\.$/, '')} · rolled ${match[4]} vs ${match[5]}` }
   }
   match = text.match(/^(.+?) has fallen\.$/)
   if (match) return { kind: 'fall', icon: '☠', who: match[1], what: 'has fallen', detail: '' }
@@ -1889,14 +1968,14 @@ function glideCamera(x, y) {
   cameraMoving.value = true
   focusMapOn(x, y, Math.max(mapZoom.value, 1.3))
   window.clearTimeout(glideTimer)
-  glideTimer = window.setTimeout(() => { if (!battleOverlay.value) cameraMoving.value = false }, 950)
+  glideTimer = window.setTimeout(() => { if (!battleOverlay.value && !clash.value) cameraMoving.value = false }, 950)
 }
 watch(() => [activeParty.value?.id, activeParty.value?.x, activeParty.value?.y], () => {
   if (tvMode.value) {
     followActiveParty()
     return
   }
-  if (!following.value || battleOverlay.value || movementMode.value || mapPointers.size) return
+  if (!following.value || battleOverlay.value || clash.value || movementMode.value || mapPointers.size) return
   if (!['campaign', 'character'].includes(currentView.value)) return
   const party = activeParty.value
   if (!party || party.x === null || party.x === undefined) return
@@ -1967,7 +2046,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <WotrTutorial v-if="tutorialOpen" :team="ownParty?.team || ''" :fires="game?.rulesVersion >= 2" @close="closeTutorial"
+    <WotrTutorial v-if="tutorialOpen" :team="ownParty?.team || ''" :fires="game?.rulesVersion >= 2" :risk="risk" @close="closeTutorial"
       @rules="closeTutorial(); rulesOpen = true" />
     <div v-if="rulesOpen" class="rules-backdrop" @click.self="rulesOpen = false">
       <section class="rules-sheet" role="dialog" aria-modal="true" aria-labelledby="rules-title">
@@ -2000,11 +2079,22 @@ onBeforeUnmount(() => {
         <ul>
           <li>When you pick a destination, a road or river is offered if it covers at least half the trip and gets you there sooner than the wilds. On one you go 20 miles a point; crossing a river by bridge is free.</li>
           <li>Roads are for marching in the open: everyone can see you until your next turn (unless the Ring hides the Ring-bearer). If your points run out, you stop partway.</li>
-          <li><b>Trouble on the road:</b> each road or river march has a 1 in 6 chance of trouble partway, different for every leader. Press on and pay its price (3 fewer points next turn, 1 fewer die in your next battle, 1 unit but never your last, or +1 Ring's burden), or stop where you are at no cost.</li>
+          <li><b>Trouble on the road:</b> each road or river march has a 1 in 6 chance of trouble partway, different for every leader. Press on and pay its price (3 fewer points next turn, {{ risk ? '−1 on your highest die' : '1 fewer die' }} in your next battle, 1 unit but never your last, or +1 Ring's burden), or stop where you are at no cost.</li>
           <li>Mount Doom is only reached through the wilds.</li>
         </ul>
         <h3>Battle</h3>
-        <ul>
+        <ul v-if="risk">
+          <li>Move onto an enemy party or stronghold, then attack. A party standing on a stronghold must be beaten first.</li>
+          <li>The attacker rolls one die per unit, up to three. The defender rolls up to two. With no units left you still roll one.</li>
+          <li>Highest die meets highest, then second meets second. Each lower die loses a unit, and ties go to the defender.</li>
+          <li><b>Press the attack:</b> after each clash, press on or stop. The attack ends when you lose more than they do. You get one attack a turn, with one tactic.</li>
+          <li>A leader falls, or a stronghold is captured, when it loses with no units left. If both sides would fall, only the attacker does.</li>
+          <li><b>The Ring-bearer</b> can lose an army to an attack but not their life as well. Once the last unit is gone the attack ends, and only a fresh attack can kill them.</li>
+          <li><b>Bonuses</b> add to your highest die only, up to 2 either way. Extra dice are rolled too, and you keep your best.</li>
+          <li><b>Tactics:</b> <b>Assault</b>: no change. <b>Charge</b>: +1, but a clash that goes against you costs 1 more unit (never your last); parties only. <b>Flank</b>: with a teammate's party close by, roll 1 extra die. <b>Probe</b>: one clash with one die, and no loss if it fails.</li>
+          <li>Defending on volcanic ground or Mount Doom is −1. Garrisons never regrow.</li>
+        </ul>
+        <ul v-else>
           <li><b>Tactics:</b> before you attack, pick how. <b>Assault</b>: no change. <b>Charge</b>: +1 on every die, but a failed charge costs 1 more unit (never your last); parties only, as walls break charges. <b>Flank</b>: with a teammate's party close by, the defender rolls 1 die fewer. <b>Probe</b>: −1 on every die, but a failed probe costs nothing.</li>
           <li>Move onto an enemy party or stronghold, then attack. A party standing on a stronghold must be beaten first.</li>
           <li>Each side rolls one die per army unit. A leader with no units left, or a stronghold with no garrison, rolls one die.</li>
@@ -2014,14 +2104,14 @@ onBeforeUnmount(() => {
         <h3>The Ring</h3>
         <ul>
           <li>A move that ends within about {{ Math.round((game?.mapWidthMiles || 1200) * 0.025) }} miles of Mount Doom lands on the summit.</li>
-          <li>On the Ring-bearer's turn there, choose <b>Destroy the Ring</b>. Each enemy party on Mount Doom fights the Ring-bearer once first. If the Ring-bearer survives, the Ring is destroyed.</li>
+          <li>On the Ring-bearer's turn there, choose <b>Destroy the Ring</b>. Each enemy party on Mount Doom fights the Ring-bearer {{ risk ? 'one clash' : 'once' }} first. If the Ring-bearer survives, the Ring is destroyed.</li>
         </ul>
         <h3>The Ring's burden</h3>
         <ul>
           <li>The burden runs from 0 to 12 and every player can see it. It grows by 1 each round the Ring is carried.</li>
           <li><b>Put on the Ring</b> (+2, before attacking): the Ring-bearer is hidden until the round ends, even in the open.</li>
           <li><b>Rest</b> (−2): spend the whole turn on a stronghold the Free Peoples hold.</li>
-          <li>At <b>6</b> the Eye glances: the Ring-bearer is revealed. At <b>9</b> it stirs: mountains and forest no longer hide him. At <b>12</b> it finds him: he can't hide or wear the Ring, and fights at −1 on every die until he rests.</li>
+          <li>At <b>6</b> the Eye glances: the Ring-bearer is revealed. At <b>9</b> it stirs: mountains and forest no longer hide him. At <b>12</b> it finds him: he can't hide or wear the Ring, and fights at −1 on {{ risk ? 'the highest' : 'every' }} die until he rests.</li>
         </ul>
         <h3>Hero abilities</h3>
         <ul class="rules-heroes">
@@ -2054,6 +2144,9 @@ onBeforeUnmount(() => {
       <h2>{{ eyeOverlay.title }}</h2>
       <p>{{ eyeOverlay.text }}</p>
     </div>
+
+    <ClashScene v-if="clash" :key="clash.log.id" v-bind="clash" :press="isMyTurn ? game?.press : null" :busy="isSubmitting"
+      @press="pressAttack" @stop="stopAttack" @close="closeClash" @portrait-missing="side => { markPortraitMissing(clash[side].name); clash[side].image = '' }" />
 
     <div v-if="battleOverlay" class="cine-battle" :class="[`phase-${battleOverlay.phase}`, { siege: battleOverlay.scene.stronghold }]"
       role="dialog" aria-modal="false" aria-label="Battle" @click="skipBattle">
@@ -2516,7 +2609,7 @@ onBeforeUnmount(() => {
                     <strong>{{ marker.party.name }}</strong>
                     <span>{{ marker.party.army }} · {{ marker.party.units === null ? 'Hidden' : `${marker.party.units}/${marker.party.initialUnits}` }} units</span>
                     <button v-if="canAttackMarker(marker)" type="button" class="marker-battle-button" @click.stop="attack(marker.party.id)">
-                      Resolve battle
+                      {{ risk ? `Attack · ${attackChance({ id: marker.party.id, kind: 'party' })}` : 'Resolve battle' }}
                     </button>
                   </template>
                   <template v-else-if="marker.kind === 'ring-site'">
@@ -2528,7 +2621,7 @@ onBeforeUnmount(() => {
                     <span>Controlled by {{ marker.city.owner }}</span>
                     <span>Garrison {{ garrison(marker.city) }}</span>
                     <button v-if="canAttackMarker(marker)" type="button" class="marker-battle-button" @click.stop="attack(marker.city.id)">
-                      Attack stronghold
+                      {{ risk ? `Attack · ${attackChance({ id: marker.city.id, kind: 'city' })}` : 'Attack stronghold' }}
                     </button>
                   </template>
                 </div>
@@ -2594,6 +2687,7 @@ onBeforeUnmount(() => {
             </div>
             <BeaconOrders v-if="game.beacons?.length && isMyTurn && !ownTrouble && !ownParty.attacked && !movementMode"
               :game="game" :party="ownParty" :can-move="canMove" :busy="isSubmitting" @order="issueOrder" @target="aimBeacon" />
+            <PressCard v-if="pressing" :press="pressing" :busy="isSubmitting" standalone @press="pressAttack" @stop="stopAttack" />
             <TroubleCard v-if="ownTrouble" :trouble="ownTrouble" :busy="isSubmitting" @answer="answerTrouble" />
             <div v-else-if="isMyTurn && !game.winner" class="dock-actions">
               <template v-if="movementMode">
@@ -2608,7 +2702,7 @@ onBeforeUnmount(() => {
                 <button v-if="canMove" class="gold-button" type="button" :disabled="isSubmitting" @click="startMove">➜ Move</button>
                 <template v-if="!ownParty.attacked && !game.forced">
                   <button v-for="target in contactTargets" :key="target.id" class="action-button dock-attack" type="button"
-                    :disabled="isSubmitting" @click="attack(target.id)">⚔ {{ target.name }}</button>
+                    :disabled="isSubmitting" @click="attack(target.id)">⚔ {{ target.name }}<small v-if="risk"> · {{ attackChance(target) }}</small></button>
                 </template>
                 <button v-if="canDestroyRing" class="action-button danger-button" type="button"
                   :disabled="isSubmitting" @click="destroyRing">Destroy the Ring</button>
@@ -2673,7 +2767,7 @@ onBeforeUnmount(() => {
             <dl class="character-stats">
               <div><dt>POSITION</dt><dd>{{ positionLabel }}</dd></div>
               <div><dt>MOVEMENT</dt><dd>{{ ownParty.movementRemaining.toFixed(1) }} / {{ ownParty.movementMax }} points</dd></div>
-              <div><dt>ATTACK</dt><dd>{{ attackDice(ownParty) }} {{ attackDice(ownParty) === 1 ? 'die' : 'dice' }}{{ ownParty.attackBoost ? ` (+${ownParty.attackBoost} each)` : '' }}</dd></div>
+              <div><dt>ATTACK</dt><dd>{{ attackDice(ownParty) }} {{ attackDice(ownParty) === 1 ? 'die' : 'dice' }}{{ ownParty.attackBoost ? ` (+${ownParty.attackBoost} ${risk ? 'on the highest' : 'each'})` : '' }}</dd></div>
               <div><dt>DEFENSE</dt><dd>{{ defenseDice(ownParty) }} {{ defenseDice(ownParty) === 1 ? 'die' : 'dice' }}</dd></div>
               <div v-if="['frodo', 'sauron'].includes(ownParty.id)"><dt>RING</dt><dd>{{ game.ringHolder === 'frodo' ? `With ${ringBearerName}` : game.ringHolder === 'destroyed' ? 'Destroyed' : 'Captured by Sauron' }}</dd></div>
             </dl>
@@ -2699,7 +2793,7 @@ onBeforeUnmount(() => {
               <p class="ring-panel-hint">
                 <template v-if="atMountDoom">
                   {{ isMyTurn
-                    ? `${ownParty.name} can destroy the Ring now. Each opponent on Mount Doom first fights ${ownParty.name} once.`
+                    ? `${ownParty.name} can destroy the Ring now. Each opponent on Mount Doom first fights ${ownParty.name} ${risk ? 'one clash' : 'once'}.`
                     : `The Ring action is available on ${ownParty.name}’s turn.` }}
                 </template>
                 <template v-else>
@@ -2710,6 +2804,7 @@ onBeforeUnmount(() => {
               <button class="action-button danger-button" type="button"
                 :disabled="isSubmitting || !canDestroyRing" @click="destroyRing">🔥　Destroy the Ring</button>
             </section>
+            <PressCard v-if="pressing" :press="pressing" :busy="isSubmitting" standalone @press="pressAttack" @stop="stopAttack" />
             <TroubleCard v-if="ownTrouble" :trouble="ownTrouble" :busy="isSubmitting" @answer="answerTrouble" />
             <div v-else-if="isMyTurn" class="character-actions">
               <div v-if="movementMode && moveWays.length > 1" class="way-picker" role="group" aria-label="How to travel">
@@ -2741,23 +2836,27 @@ onBeforeUnmount(() => {
               <p v-else-if="movementPreviewLoading" class="move-preview-loading">Calculating terrain costs…</p>
               <section v-if="contactTargets.length" class="battle-panel" aria-label="Battle actions">
                 <p class="attack-title">BATTLE · DIRECT CONTACT</p>
-                <p class="battle-explainer">
+                <p v-if="risk" class="battle-explainer">
+                  You roll up to three dice, one per unit, and they roll up to two. Highest meets highest: each lower die loses a unit,
+                  and ties go to the defender. Press on until a clash goes against you. One attack per turn.
+                </p>
+                <p v-else class="battle-explainer">
                   Each side rolls one die per unit; a leader alone, or a stronghold with no garrison, rolls one.
                   The higher total wins and ties go to the defender. The loser loses one unit; with none left, the leader falls
                   or the stronghold is captured. One attack per turn. Pick a tactic first.
                 </p>
-                <TacticPicker v-model="tactic" :against-walls="contactTargets.every(target => target.kind === 'city')" :ally-near="allyNear" />
+                <TacticPicker v-if="!pressing" v-model="tactic" :risk="risk" :against-walls="contactTargets.every(target => target.kind === 'city')" :ally-near="allyNear" />
                 <button v-for="target in contactTargets" :key="target.id" class="battle-button" type="button"
                   :disabled="ownParty.attacked || game.forced || isSubmitting" @click="attack(target.id)">
-                  <strong>⚔ {{ targetTactic(target) !== 'assault' ? `${tactics[targetTactic(target)]}: ` : '' }}{{ target.kind === 'city' ? 'Attack stronghold' : 'Resolve battle' }}</strong>
-                  <span>{{ target.label }} · your {{ attackDice(ownParty) }} vs {{ target.defenseDice ?? '?' }} {{ target.defenseDice === 1 ? 'die' : 'dice' }}</span>
+                  <strong>⚔ {{ targetTactic(target) !== 'assault' ? `${tactics[targetTactic(target)]}: ` : '' }}{{ risk ? `Attack ${target.name}` : target.kind === 'city' ? 'Attack stronghold' : 'Resolve battle' }}</strong>
+                  <span>{{ attackDetail(target) }}</span>
                 </button>
               </section>
               <p v-else class="battle-hint">To battle, move onto an enemy party or stronghold. Then resolve the attack here.</p>
               <button class="action-button" type="button" :disabled="isSubmitting" @click="endTurn">Ⅱ　End turn</button>
             </div>
             <p v-else class="turn-notice">{{ ownParty.alive ? `Waiting for ${activeParty?.name || game.activeTeam}'s turn.` : 'This character has been defeated.' }}</p>
-            <p v-if="ownParty.id === 'frodo'" class="ring-warning">If {{ ownParty.name }} falls in battle, Sauron captures the Ring. The Hobbits take losses first.</p>
+            <p v-if="ownParty.id === 'frodo'" class="ring-warning">If {{ ownParty.name }} falls in battle, Sauron captures the Ring. The Hobbits take losses first{{ risk ? ', and the attack that takes the last of them can’t also kill ' + ownParty.name : '' }}.</p>
           </template>
         </aside>
       </section>

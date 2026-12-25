@@ -54,3 +54,11 @@ New Thrones games use named destinations, route planning, the siege follow-up an
 Three original illustrated boards, attack or defense against a bot, six rotating cards, two roads, 150-second time limit. Separate from campaign combat and saves. Open /siege/index.html or generate the offline copy with scripts/package-siege.cjs. Fixed the setup board refresh and missing offline card art.
 
 172 Maven tests, Vite, worker test, campaign and alert checks passed. Four engine tests include 96 simulations. Nine Chrome games at 1280×812, 375×812 and 360×640 completed with accelerated frames, including both outcomes, dragging, orders, pause, rematch and changing sites. Also checked live animation and offline touch deployment. No physical device, multiplayer or human balance testing.
+
+## Phase 6 · Risk-style battles, built
+
+Approved and built for new campaigns in both games. An attack can be pressed until a clash goes against the attacker. Jeremy's Ring-bearer rule: the army is pressed like any other, but the attack that takes the last unit can't also take the leader's life. Saved games keep the old battles (`riskBattles` is false for them). Rules and choices are in docs/GUIDE.md under Battles. Preview: docs/previews/risk-battles.html. Not built: reinforcements, garrison moves and leaving units in a captured castle.
+
+Changed from the earlier proposal, because exact odds showed problems: Flank adds an attack die and the Voice of Saruman gives −2 on the highest defence die (taking a defence die away lowered the chance to capture); extra dice are rolled and the best kept, so nobody uses more than three or two. When an attack ends changes the pace, not who wins in the end.
+
+209 backend tests pass, 37 of them new. 12 rule tests for the preview (scripts/risk-rules.test.mjs), including the published Risk odds. Both games played in the browser pane against a local test server: attack, press, stop, a page reload mid-attack, the Ring-bearer rule from both seats, a watcher's phone-sized screen and hard bots. The Playwright scripts (check-campaigns, check-mobile, check-alerts, check-trials, check-siege) were not run: playwright-core wasn't found on this computer. No physical phone or human play.

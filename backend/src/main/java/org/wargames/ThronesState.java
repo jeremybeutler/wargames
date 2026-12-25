@@ -55,6 +55,12 @@ final class ThronesState {
         public String winnerText;
         public BattleLog lastBattle;
         public int battleCount;
+        /** Risk-style battles (see Battle.clash). Games from before them keep their old dice. */
+        public boolean riskBattles;
+        /** The attack its attacker may still press; null when there is none. */
+        public Battle.Attack attack;
+        /** Clashes rolled since this game was loaded, which no screen has shown yet. */
+        transient int freshClashes;
         /** Bumped whenever a Fate card is drawn, so clients can show each new card once. */
         public int fateCount;
     }
@@ -191,5 +197,31 @@ final class ThronesState {
         /** The attacker's tactic, when it wasn't a plain assault. */
         public String tactic;
         public String note;
+        /** Every clash of a Risk-style attack, in order; empty in games from before them. */
+        public List<Battle.Clash> clashes = new ArrayList<>();
+        /** The attacker may still press this attack. */
+        public boolean open;
+        /** Units each side brought to a Risk-style attack, and lost in it so far. */
+        public int attackerStart;
+        public int defenderStart;
+        public int attackerLosses;
+        public int defenderLosses;
+        /** What shaped a Risk-style attack: powers, allies, dragons and places. */
+        public List<String> notes = new ArrayList<>();
+
+        /** Adds a clash; the losses and survivors are those of the whole attack so far. */
+        void add(Battle.Clash clash) {
+            clashes.add(clash);
+            attackerDice = clash.attackerDice();
+            defenderDice = clash.defenderDice();
+            attackerLosses += clash.attackerLosses();
+            defenderLosses += clash.defenderLosses();
+            attackerUnits = clash.attackerUnits();
+            defenderUnits = clash.defenderUnits();
+            attackerFell = clash.attackerFell();
+            if (captured != null) captured = clash.defenderFell();
+            else defenderFell = clash.defenderFell();
+            attackerWon = clash.defenderFell() || defenderLosses > attackerLosses;
+        }
     }
 }

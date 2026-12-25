@@ -26,9 +26,9 @@ final class RoadTroubles {
             new Trouble("A long delay", "Nothing on this journey goes to plan.", SLOW));
     }
 
-    static String costText(String cost) {
+    static String costText(String cost, boolean riskBattles) {
         return switch (cost) {
-            case DIE -> "One fewer die in your next battle";
+            case DIE -> riskBattles ? "−1 on your highest die in your next battle" : "One fewer die in your next battle";
             case UNIT -> "Lose 1 unit";
             case BURDEN -> "The Ring's burden grows by 1";
             default -> "Start your next turn with " + WEARY_POINTS + " fewer movement points";

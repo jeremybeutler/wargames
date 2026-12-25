@@ -134,6 +134,7 @@ public class GameSessionController {
         room.code = code;
         room.status = "lobby";
         room.rulesVersion = request.signals() ? 2 : 1;
+        room.riskBattles = true;
         room.clock.minutes = TurnClock.DEFAULT_MINUTES;
         String hostSecret = SeatSessions.newSecret();
         room.hostTokenHash = SeatSessions.hash(hostSecret);
@@ -602,7 +603,7 @@ public class GameSessionController {
         }
         if (!party.hidden) {
             room.events.add(pressOn ? party.name + " pressed on along the " + trouble.name + ". "
-                + RoadTroubles.costText(trouble.cost) + "." : party.name + " left the " + trouble.name + " and stopped for the day.");
+                + RoadTroubles.costText(trouble.cost, room.riskBattles) + "." : party.name + " left the " + trouble.name + " and stopped for the day.");
             Chronicle.record(room, "trouble", party.name, trouble.title, placeName(room, party.x, party.y), trouble.name);
         }
         makeContact(room, party);
@@ -828,7 +829,7 @@ public class GameSessionController {
             reveal(room, bearer);
             bearer.ringWorn = false;
             title = "The Eye finds him";
-            text = bearer.name + " is revealed to all and fights at −1 on every die until he rests.";
+            text = bearer.name + " is revealed to all and fights at −1 on " + (room.riskBattles ? "the highest" : "every") + " die until he rests.";
         }
         room.eyeAlert = new EyeAlert(++room.alertCount, level, title, text, room.round);
         room.events.add(title + ": " + text);
@@ -860,8 +861,24 @@ public class GameSessionController {
         }
     }
 
-    /** Dice and modifiers for one battle, after heroes' abilities and the Eye. */
-    record Matchup(int attackDice, int attackModifier, int defenseDice, int defenseModifier, List<String> notes) {}
+    /**
+     * Dice and modifiers for one battle, after heroes' abilities and the Eye. In a Risk-style battle
+     * the modifiers go on the highest die, and only {@code extraDice} is used of the dice counts.
+     */
+    record Matchup(int attackDice, int attackModifier, int defenseDice, int defenseModifier, int extraDice, List<String> notes) {}
+
+    /** Both sides of a Risk-style battle, and what shaped them. */
+    record Sides(Battle.Side attack, Battle.Side defense, List<String> notes) {}
+
+    static Sides sides(Room room, Party attacker, Party defender, Objective city, Battle.Tactic tactic) {
+        Matchup matchup = matchup(room, attacker, defender, city, tactic);
+        return new Sides(
+            new Battle.Side(matchup.attackModifier(), matchup.extraDice(), tactic.riskLimit(), 0, 0, tactic.safeOnFail(),
+                hasWard(attacker), isRingBearer(room, attacker)),
+            new Battle.Side(matchup.defenseModifier(), 0, Battle.MAX_DEFENSE, tactic.extraLossOnFail(), 0, false,
+                hasWard(defender), isRingBearer(room, defender)),
+            matchup.notes());
+    }
 
     static Matchup matchup(Room room, Party attacker, Party defender, Objective city) {
         return matchup(room, attacker, defender, city, Battle.Tactic.ASSAULT);
@@ -869,31 +886,44 @@ public class GameSessionController {
 
     static Matchup matchup(Room room, Party attacker, Party defender, Objective city, Battle.Tactic tactic) {
         List<String> notes = new ArrayList<>();
+        boolean risk = room.riskBattles;
+        String each = risk ? " on the highest die" : " a die";
+        int extraDice = tactic.riskExtra();
         int attackDice = Battle.dice(attacker);
-        int attackModifier = attacker.attackBoost + tactic.attackBonus();
+        int attackModifier = attacker.attackBoost + (risk ? tactic.riskBonus() : tactic.attackBonus());
         int defenseDice = defender != null ? Battle.dice(defender) : Battle.dice(city);
-        if (tactic != Battle.Tactic.ASSAULT) notes.add(tactic.label + ": " + tactic.text);
+        if (tactic != Battle.Tactic.ASSAULT) notes.add(tactic.label + ": " + (risk ? tactic.riskText : tactic.text));
         int unflanked = defenseDice;
         defenseDice = tactic.defenseDice(defenseDice);
-        if (defenseDice < unflanked) notes.add("Flanked: the defender rolls 1 die fewer");
+        if (defenseDice < unflanked && !risk) notes.add("Flanked: the defender rolls 1 die fewer");
         int defenseModifier = defender != null ? defenseModifier(defender) : 0;
-        if (attacker.shaken && attackDice > 1) {
+        if (attacker.shaken && risk) {
+            attackModifier -= 1;
+            notes.add("Trouble on the road: " + attacker.name + " −1" + each);
+        } else if (attacker.shaken && attackDice > 1) {
             attackDice -= 1;
             notes.add("Trouble on the road: " + attacker.name + " −1 die");
         }
-        if (defender != null && defender.shaken && defenseDice > 1) {
+        if (defender != null && defender.shaken && risk) {
+            defenseModifier -= 1;
+            notes.add("Trouble on the road: " + defender.name + " −1" + each);
+        } else if (defender != null && defender.shaken && defenseDice > 1) {
             defenseDice -= 1;
             notes.add("Trouble on the road: " + defender.name + " −1 die");
         }
         if (Heroes.DEAD.equals(attacker.charge)) {
             attackDice += 3;
-            notes.add("Army of the Dead: +3 dice");
+            extraDice += 3;
+            notes.add(risk ? "Army of the Dead: 3 extra dice, keep the best three" : "Army of the Dead: +3 dice");
         }
         if (Heroes.CHARGE.equals(attacker.charge)) {
             attackModifier += 2;
-            notes.add("Forth Eorlingas!: +2 a die");
+            notes.add("Forth Eorlingas!: +2" + each);
         }
-        if (Heroes.VOICE.equals(attacker.charge)) {
+        if (Heroes.VOICE.equals(attacker.charge) && risk) {
+            defenseModifier -= 2;
+            notes.add("The Voice of Saruman: defenders −2" + each);
+        } else if (Heroes.VOICE.equals(attacker.charge)) {
             int before = defenseDice;
             defenseDice = Math.max(1, defenseDice - 2);
             if (defenseDice < before) notes.add("The Voice of Saruman: " + (before - defenseDice) + " fewer defense "
@@ -902,53 +932,57 @@ public class GameSessionController {
         if (defender != null && Heroes.has(attacker, Heroes.NAZGUL_BANE)
             && ("khamul".equals(defender.id) || "witchking".equals(defender.id))) {
             attackModifier += 2;
-            notes.add("No living man: +2 a die");
+            notes.add("No living man: +2" + each);
         }
         if (Heroes.has(attacker, Heroes.RIDERS) && attacker.moved) {
             attackModifier += 1;
-            notes.add("Riders of the Mark: +1 a die");
+            notes.add("Riders of the Mark: +1" + each);
         }
         if (city != null && Heroes.has(attacker, Heroes.AXE)) {
             attackModifier += 1;
-            notes.add("Axe of Durin: +1 a die");
+            notes.add("Axe of Durin: +1" + each);
         }
         if (Heroes.has(attacker, Heroes.BOW)) {
             attackModifier += 1;
-            notes.add("Elven bow: +1 a die");
+            notes.add("Elven bow: +1" + each);
         }
         if (defender != null && Heroes.has(attacker, Heroes.HUNT) && isRingBearer(room, defender)) {
             attackModifier += 2;
-            notes.add("Hunter of the Ring: +2 a die");
+            notes.add("Hunter of the Ring: +2" + each);
         }
         if (defender != null && Heroes.has(attacker, Heroes.TERROR)) {
             defenseModifier -= 1;
-            notes.add("Terror of the Nazgûl: " + defender.name + " −1 a die");
+            notes.add("Terror of the Nazgûl: " + defender.name + " −1" + each);
         }
         if (defender != null && Heroes.has(defender, Heroes.TERROR)) {
             attackModifier -= 1;
-            notes.add("Terror of the Nazgûl: " + attacker.name + " −1 a die");
+            notes.add("Terror of the Nazgûl: " + attacker.name + " −1" + each);
         }
         if (defender != null && Heroes.has(defender, Heroes.CITADEL) && room.objectives.stream().anyMatch(stronghold ->
             stronghold.owner.equals(defender.team) && sameLocation(defender.x, defender.y, stronghold.x, stronghold.y))) {
             defenseModifier += 2;
-            notes.add("Guard of the Citadel: +2 a die");
+            notes.add("Guard of the Citadel: +2" + each);
         }
         if (isRingBearer(room, attacker) && room.corruption >= BURDEN_MAX) {
             attackModifier -= 1;
-            notes.add("The Eye is upon " + attacker.name + ": −1 a die");
+            notes.add("The Eye is upon " + attacker.name + ": −1" + each);
         }
         if (defender != null && isRingBearer(room, defender) && room.corruption >= BURDEN_MAX) {
             defenseModifier -= 1;
-            notes.add("The Eye is upon " + defender.name + ": −1 a die");
+            notes.add("The Eye is upon " + defender.name + ": −1" + each);
         }
-        return new Matchup(attackDice, attackModifier, defenseDice, defenseModifier, notes);
+        return new Matchup(attackDice, attackModifier, defenseDice, defenseModifier, extraDice, notes);
     }
 
     /** Gandalf's first lost battle costs nothing. */
     private static boolean warded(Party loser) {
-        if (!Heroes.has(loser, Heroes.PASS) || loser.abilityUsed) return false;
+        if (!hasWard(loser)) return false;
         loser.abilityUsed = true;
         return true;
+    }
+
+    private static boolean hasWard(Party party) {
+        return Heroes.has(party, Heroes.PASS) && !party.abilityUsed;
     }
 
     /** Where something happened, for the chronicle: "on Mount Doom", "near Edoras", "in Rohan". */
@@ -995,7 +1029,8 @@ public class GameSessionController {
             }
             requireTactic(room, attacker, tactic, false);
             attacker.attacked = true;
-            fight(room, attacker, defender, GameSessionController::rollDie, tactic);
+            if (room.riskBattles) startAttack(room, attacker, defender, null, tactic, GameSessionController::rollDie);
+            else fight(room, attacker, defender, GameSessionController::rollDie, tactic);
             finishAction(room, attacker);
             return;
         }
@@ -1009,7 +1044,8 @@ public class GameSessionController {
         if (objective.owner.equals(attacker.team)) throw conflict("Your team already controls this stronghold.");
         requireTactic(room, attacker, tactic, true);
         attacker.attacked = true;
-        siege(room, attacker, objective, GameSessionController::rollDie, tactic);
+        if (room.riskBattles) startAttack(room, attacker, null, objective, tactic, GameSessionController::rollDie);
+        else siege(room, attacker, objective, GameSessionController::rollDie, tactic);
         finishAction(room, attacker);
     }
 
@@ -1028,6 +1064,195 @@ public class GameSessionController {
     private static int repelledLosses(int unitsBefore, Battle.Tactic tactic) {
         if (tactic.safeOnFail()) return 0;
         return tactic.extraLossOnFail() > 0 && unitsBefore > 1 ? 2 : 1;
+    }
+
+    // ------------------------------------------------------------------ Risk-style battles
+
+    /**
+     * Opens an attack with its first clash. Until a clash goes against the attacker, they may press
+     * it (see {@link #applyPress}); anything else they do ends it.
+     */
+    static void startAttack(Room room, Party attacker, Party defender, Objective city, Battle.Tactic tactic, IntSupplier d6) {
+        finishAttack(room);
+        room.attack = new Battle.Attack(attacker.id, defender != null ? defender.id : city.id, tactic);
+        room.lastBattle = BattleLog.start(room, attacker, defender, city, tactic);
+        for (Party struck : room.parties) {
+            if (defender != null ? struck == defender : struck.team.equals(city.owner)) room.access.alert(struck.id, "attack");
+        }
+        clash(room, d6);
+    }
+
+    /** The attacker throws in another clash. */
+    static void applyPress(Room room, Party attacker, IntSupplier d6) {
+        if (room.attack == null || !room.attack.attackerId.equals(attacker.id)) throw conflict("There is no attack to press.");
+        clash(room, d6);
+        finishAction(room, attacker);
+    }
+
+    private static Party partyById(Room room, String id) {
+        return room.parties.stream().filter(party -> party.id.equals(id)).findFirst().orElse(null);
+    }
+
+    private static Objective objectiveById(Room room, String id) {
+        return room.objectives.stream().filter(city -> city.id.equals(id)).findFirst().orElse(null);
+    }
+
+    private static void clash(Room room, IntSupplier d6) {
+        Battle.Attack attack = room.attack;
+        Party attacker = partyById(room, attack.attackerId);
+        Party defender = partyById(room, attack.targetId);
+        Objective city = defender != null ? null : objectiveById(room, attack.targetId);
+        Sides sides = sides(room, attacker, defender, city, attack.tactic);
+        Battle.Clash clash = Battle.clash(attacker.units, defender != null ? defender.units : city.units,
+            sides.attack(), sides.defense(), d6);
+        BattleLog log = room.lastBattle;
+        String target = defender != null ? defender.name : city.name;
+        reveal(room, attacker);
+        if (defender != null) reveal(room, defender);
+        room.events.add(attacker.name + (log.clashes.isEmpty() ? " attacked " : " pressed the attack on ") + target + ": "
+            + clash.text() + ". " + outcome(attacker, target, city != null, clash));
+
+        attack.count(clash);
+        log.add(clash);
+        room.freshClashes++;
+        attacker.units = clash.attackerUnits();
+        if (defender != null) defender.units = clash.defenderUnits();
+        else city.units = clash.defenderUnits();
+        if (log.clashes.size() == 1) log.notes = new ArrayList<>(sides.notes());
+        if (clash.warded() != null) {
+            Party guarded = Battle.ATTACKER.equals(clash.warded()) ? attacker : defender;
+            guarded.abilityUsed = true;
+            log.notes.add("You shall not pass: " + guarded.name + " lost nothing");
+            Chronicle.record(room, "ward", guarded.name, guarded == attacker ? target : attacker.name,
+                placeName(room, attacker.x, attacker.y), null);
+        }
+        log.open = attack.tactic.pressable() && !Battle.ends(clash, sides.attack(), sides.defense());
+        if (!log.open) finishAttack(room);
+        if (clash.defenderFell()) {
+            if (city != null) city.owner = attacker.team;
+            else applyLoss(room, defender);
+        }
+        if (clash.attackerFell()) applyLoss(room, attacker);
+        checkVictory(room);
+    }
+
+    private static String outcome(Party attacker, String target, boolean stronghold, Battle.Clash clash) {
+        if (clash.defenderFell()) return stronghold ? attacker.name + " captured " + target + "." : target + " was defeated.";
+        if (clash.attackerFell()) return attacker.name + " was defeated.";
+        if (clash.warded() != null) {
+            return "You shall not pass: " + (Battle.ATTACKER.equals(clash.warded()) ? attacker.name : target) + " lost nothing.";
+        }
+        String losses = losses(attacker.name, clash.attackerLosses(), target, clash.defenderLosses());
+        return losses.isEmpty() ? attacker.name + " pulled back without loss." : losses + ".";
+    }
+
+    /** "Saruman lost 2 units and Edoras lost 1", "each side lost 1 unit", or "" when nobody lost any. */
+    private static String losses(String attacker, int attackerLost, String defender, int defenderLost) {
+        if (attackerLost == defenderLost && attackerLost > 0) return "Each side lost " + units(attackerLost);
+        if (attackerLost == 0 && defenderLost == 0) return "";
+        if (attackerLost == 0) return defender + " lost " + units(defenderLost);
+        if (defenderLost == 0) return attacker + " lost " + units(attackerLost);
+        return attacker + " lost " + units(attackerLost) + " and " + defender + " lost " + units(defenderLost);
+    }
+
+    private static String units(int count) {
+        return count + (count == 1 ? " unit" : " units");
+    }
+
+    /** Ends the attack in progress, if any: the chronicle tells it, and what was readied for it is spent. */
+    static void finishAttack(Room room) {
+        Battle.Attack attack = room.attack;
+        if (attack == null) return;
+        room.attack = null;
+        BattleLog log = room.lastBattle;
+        log.open = false;
+        Party attacker = partyById(room, attack.attackerId);
+        Party defender = partyById(room, attack.targetId);
+        attacker.charge = null;
+        attacker.shaken = false;
+        if (defender != null) defender.shaken = false;
+        boolean fell = defender != null ? log.defenderFell : Boolean.TRUE.equals(log.captured);
+        String kind;
+        if (log.attackerFell) kind = "battle-perished";
+        else if (defender == null) kind = fell ? "siege-captured" : attack.defenderLost > 0 ? "siege-damaged" : "siege-held";
+        else if (fell) kind = "battle-slew";
+        else kind = attack.defenderLost > attack.attackerLost ? "battle-won"
+            : attack.defenderLost < attack.attackerLost || attack.attackerLost == 0 ? "battle-repelled" : "battle-even";
+        // When Gandalf's ward was all that happened, the ward itself has told it.
+        if (attack.attackerLost + attack.defenderLost == 0 && log.clashes.stream().anyMatch(clash -> clash.warded() != null)) return;
+        Chronicle.record(room, kind, log.attacker, log.defender, defender == null && !log.attackerFell
+            ? "at " + log.defender : placeName(room, attacker.x, attacker.y),
+            losses(log.attacker, attack.attackerLost, log.defender, attack.defenderLost));
+    }
+
+    /** The attacker calls it off. */
+    static void applyStop(Room room, Party attacker) {
+        if (room.attack == null || !room.attack.attackerId.equals(attacker.id)) throw conflict("There is no attack to end.");
+        finishAttack(room);
+        finishAction(room, attacker);
+    }
+
+    @PostMapping("/{code}/press")
+    @Transactional
+    public GameView press(@PathVariable String code, HttpServletRequest http, @RequestBody CharacterRequest request) {
+        Room room = requireActiveGame(code);
+        String seat = authenticate(room, http);
+        applyPress(room, turnParty(room, seat, request.characterId()), GameSessionController::rollDie);
+        save(room);
+        return view(room, seat);
+    }
+
+    @PostMapping("/{code}/stop")
+    @Transactional
+    public GameView stop(@PathVariable String code, HttpServletRequest http, @RequestBody CharacterRequest request) {
+        Room room = requireActiveGame(code);
+        String seat = authenticate(room, http);
+        applyStop(room, turnParty(room, seat, request.characterId()));
+        save(room);
+        return view(room, seat);
+    }
+
+    /** What the attacker can do about one enemy here: each tactic's dice and chances, or why it can't be used. */
+    record AttackOption(String targetId, String goal, java.util.Map<String, Battle.Forecast> tactics) {}
+
+    /** "capture" a stronghold, "defeat" a party, or "scatter" the Ring-bearer's last units. */
+    private static String goalOf(Room room, Party defender) {
+        return defender == null ? "capture" : isRingBearer(room, defender) && defender.units > 0 ? "scatter" : "defeat";
+    }
+
+    /** The enemies this party can attack where it stands, as far as its team can see. */
+    static List<AttackOption> attackOptions(Room room, Party attacker) {
+        if (!room.riskBattles || attacker.attacked || attacker.forced) return List.of();
+        List<Party> seen = room.parties.stream().filter(party -> party.alive && !party.hidden && !party.team.equals(attacker.team)
+            && sameLocation(attacker.x, attacker.y, party.x, party.y)).toList();
+        if (!seen.isEmpty()) return seen.stream().map(party -> option(room, attacker, party, null)).toList();
+        return room.objectives.stream().filter(city -> !city.owner.equals(attacker.team)
+            && sameLocation(attacker.x, attacker.y, city.x, city.y)).map(city -> option(room, attacker, null, city)).toList();
+    }
+
+    private static AttackOption option(Room room, Party attacker, Party defender, Objective city) {
+        java.util.Map<String, Battle.Forecast> tactics = new java.util.LinkedHashMap<>();
+        for (Battle.Tactic tactic : Battle.Tactic.values()) {
+            if (tactic.refusal(defender == null, flankSupport(room, attacker)) != null) continue;
+            tactics.put(tactic.key(), forecast(room, attacker, defender, city, tactic));
+        }
+        return new AttackOption(defender != null ? defender.id : city.id, goalOf(room, defender), tactics);
+    }
+
+    private static Battle.Forecast forecast(Room room, Party attacker, Party defender, Objective city, Battle.Tactic tactic) {
+        Sides sides = sides(room, attacker, defender, city, tactic);
+        return Battle.forecast(attacker.units, defender != null ? defender.units : city.units, sides.attack(), sides.defense(), tactic);
+    }
+
+    /** The attack a player may press, and how the next clash looks. */
+    record PressView(String targetId, String target, String goal, int units, int targetUnits, Battle.Forecast odds) {}
+
+    static PressView pressView(Room room, Party attacker) {
+        if (attacker == null || room.attack == null || !room.attack.attackerId.equals(attacker.id)) return null;
+        Party defender = partyById(room, room.attack.targetId);
+        Objective city = defender != null ? null : objectiveById(room, room.attack.targetId);
+        return new PressView(room.attack.targetId, defender != null ? defender.name : city.name, goalOf(room, defender),
+            attacker.units, defender != null ? defender.units : city.units, forecast(room, attacker, defender, city, room.attack.tactic));
     }
 
     // ------------------------------------------------------------------ bots
@@ -1055,6 +1280,7 @@ public class GameSessionController {
 
     private void finishBot(Room room, Party bot) {
         int round = room.round;
+        finishAttack(room);
         if (bot.trouble != null) {
             var terrain = regions();
             settleTrouble(room,bot,false,(x,y) -> terrainAt(room,x,y,terrain));
@@ -1130,7 +1356,8 @@ public class GameSessionController {
         // An AI bot starts thinking now, so its answer is usually ready when the pause ends.
         if (WarBot.AI.equals(next.bot)) warAi.think(room.code, turnKey(room, next), () ->
             WarBot.brief(room, next, botActions(), warAi.memory(room.code, next.id)));
-        if (clock.effectiveBot(seat,currentTurnParty(room).bot) != null) bots.schedule(room.code, this::playBotTurn, room.lastBattle == null ? null : room.lastBattle.id);
+        if (clock.effectiveBot(seat,currentTurnParty(room).bot) != null) bots.schedule(room.code, this::playBotTurn, room.lastBattle == null ? null : room.lastBattle.id,
+            room.riskBattles ? room.freshClashes : 1);
     }
 
     /** One battle between two parties: one die per unit, the higher total wins, the loser loses one unit. */
@@ -1249,7 +1476,7 @@ public class GameSessionController {
 
     /** After an attack: keep the turn valid if the attacker fell, else end it when nothing is left to do. */
     static void finishAction(Room room, Party attacker) {
-        if (room.winner != null) return;
+        if (room.winner != null || room.attack != null) return;
         if (room.turnIndex >= turnOrder(room).size()) {
             room.turnIndex = turnOrder(room).size() - 1;
             advanceTurn(room);
@@ -1379,7 +1606,12 @@ public class GameSessionController {
         }
         for (Party attacker : interceptors) {
             if (!attacker.alive) continue;
-            fight(room, attacker, frodo, d6);
+            if (room.riskBattles) {
+                startAttack(room, attacker, frodo, null, Battle.Tactic.ASSAULT, d6);
+                finishAttack(room);
+            } else {
+                fight(room, attacker, frodo, d6);
+            }
             if (!"frodo".equals(room.ringHolder)) return;
         }
         room.ringHolder = "destroyed";
@@ -1525,7 +1757,7 @@ public class GameSessionController {
     }
 
     static void advanceIfNoActions(Room room) {
-        if (room.winner != null) return;
+        if (room.winner != null || room.attack != null) return;
         Party active = currentTurnParty(room);
         // Waiting for an order only on beacon tiles would give away a hidden party's destination.
         if (active.trouble != null || (room.rulesVersion >= 2 && active.hidden) || available(room,active) != null) return;
@@ -1547,6 +1779,7 @@ public class GameSessionController {
     }
 
     static void advanceTurn(Room room) {
+        finishAttack(room);
         List<Party> order = turnOrder(room);
         if (room.turnIndex + 1 < order.size()) {
             room.turnIndex += 1;
@@ -1590,6 +1823,8 @@ public class GameSessionController {
     private Party activeParty(Room room, String seat, String characterId) {
         Party party = turnParty(room, seat, characterId);
         if (party.trouble != null) throw conflict("First decide what to do about the trouble on the " + party.trouble.name + ".");
+        // Doing anything but press an attack ends it.
+        finishAttack(room);
         return party;
     }
 
@@ -1723,9 +1958,9 @@ public class GameSessionController {
                     party.armorClass, party.ring && "frodo".equals(room.ringHolder), party.alive,
                     party.hidden, party.playerName, hidden ? null : party.moved,
                     hidden ? null : party.attacked, hidden ? null : party.terrain, party.bot,
-                    heroView(party.name, party), party.ringWorn,
+                    heroView(room, party.name, party), party.ringWorn,
                     hidden ? null : Travel.March.view(party.march, host || ownTeam == null || !ownTeam.equals(party.team)),
-                    party == ownParty ? Travel.Trouble.view(party.trouble) : null,
+                    party == ownParty ? Travel.Trouble.view(party.trouble, room.riskBattles) : null,
                     !hidden && party.shaken, hidden ? 0 : party.weary
                 );
             }).toList();
@@ -1733,7 +1968,7 @@ public class GameSessionController {
             .map(party -> new SeatView(party.id, party.name, party.team, party.army,
                 party.initialUnits, party.playerName, seatTaken(party),
                 representatives(party), party.bot,
-                representatives(party).stream().map(leader -> heroView(leader, null)).toList()))
+                representatives(party).stream().map(leader -> heroView(room, leader, null)).toList()))
             .toList();
         Party active = "campaign".equals(room.status) ? currentTurnParty(room) : null;
         String activeCharacter = active == null ? null : active.id;
@@ -1750,19 +1985,18 @@ public class GameSessionController {
             room.corruption, BURDEN_MAX, room.eyeAlert,
             room.chronicle.stream().map(entry -> new ChronicleView(entry.round, entry.text,
                 "ai".equals(entry.source), entry.last)).toList(),
-            HEROES, room.rulesVersion,
+            Heroes.BY_LEADER.keySet().stream().map(leader -> heroView(room, leader, null)).toList(), room.rulesVersion,
             ownParty == null ? null : room.access.stops.get(ownParty.id), room.clock.view(seat),
-            beacons(room), ownParty != null && ownParty.forced);
+            beacons(room), ownParty != null && ownParty.forced, room.riskBattles,
+            ownParty != null && ownParty == active && room.winner == null ? attackOptions(room, ownParty) : List.of(),
+            room.winner == null ? pressView(room, ownParty) : null);
     }
 
-    private static final List<HeroView> HEROES = Heroes.BY_LEADER.keySet().stream()
-        .map(leader -> heroView(leader, null)).toList();
-
     /** A leader's ability; with a party, also whether it has been used or readied. */
-    static HeroView heroView(String leader, Party party) {
+    static HeroView heroView(Room room, String leader, Party party) {
         Heroes.Ability ability = Heroes.BY_LEADER.get(leader);
         if (ability == null) return null;
-        return new HeroView(leader, ability.key(), ability.title(), ability.text(), ability.active(),
+        return new HeroView(leader, ability.key(), ability.title(), ability.text(room.riskBattles), ability.active(),
             party != null && party.abilityUsed, party != null && ability.key().equals(party.charge));
     }
 
@@ -1849,7 +2083,7 @@ public class GameSessionController {
         }
     }
 
-    private static int rollDie() {
+    static int rollDie() {
         return RANDOM.nextInt(6) + 1;
     }
 
@@ -1989,12 +2223,19 @@ public class GameSessionController {
                             String ownCharacterId, String hostName, String createdAt,
                             double mountDoomX, double mountDoomY, double mountDoomReach,
                             BattleLog lastBattle, String chatMode, int corruption, int burdenMax,
-                            EyeAlert eyeAlert, List<ChronicleView> chronicle, List<HeroView> heroes, int rulesVersion, GameAccess.Stop stop, TurnClock.View clock, List<Beacon> beacons, boolean forced) {}
+                            EyeAlert eyeAlert, List<ChronicleView> chronicle, List<HeroView> heroes, int rulesVersion, GameAccess.Stop stop, TurnClock.View clock, List<Beacon> beacons, boolean forced,
+                            boolean riskBattles, List<AttackOption> attackOptions, PressView press) {}
 
     // ignoreUnknown keeps rooms saved with the retired ringInterceptionDefenderId field loadable.
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Room {
         public int rulesVersion;
+        /** Risk-style battles (see Battle.clash). Games from before them keep their old dice. */
+        public boolean riskBattles;
+        /** The attack its attacker may still press; null when there is none. */
+        public Battle.Attack attack;
+        /** Clashes rolled since this game was loaded, which no screen has shown yet. */
+        transient int freshClashes;
         public java.util.Map<String,String> signals = new java.util.HashMap<>();
         public TurnClock clock = new TurnClock();
         public GameAccess access = new GameAccess();
@@ -2095,8 +2336,48 @@ public class GameSessionController {
         public Boolean captured;
         /** Heroes' abilities and the Eye's effects on this battle. */
         public List<String> notes = new ArrayList<>();
+        /** Every clash of a Risk-style attack, in order; empty in games from before them. */
+        public List<Battle.Clash> clashes = new ArrayList<>();
+        /** The attacker may still press this attack. */
+        public boolean open;
+        /** Units each side brought to a Risk-style attack. */
+        public int attackerStart;
+        public int defenderStart;
+        public String tactic;
 
         public BattleLog() {}
+
+        /** A Risk-style attack, before its first clash. */
+        static BattleLog start(Room room, Party attacker, Party defender, Objective city, Battle.Tactic tactic) {
+            BattleLog log = new BattleLog();
+            log.id = ++room.battleCount;
+            log.round = room.round;
+            log.attackerId = attacker.id;
+            log.attacker = attacker.name;
+            log.attackerInitialUnits = attacker.initialUnits;
+            log.attackerStart = attacker.units;
+            log.defenderId = defender != null ? defender.id : city.id;
+            log.defender = defender != null ? defender.name : city.name;
+            log.defenderInitialUnits = defender != null ? defender.initialUnits : city.initialUnits;
+            log.defenderStart = defender != null ? defender.units : city.units;
+            log.captured = defender != null ? null : false;
+            log.tactic = tactic == Battle.Tactic.ASSAULT ? null : tactic.label;
+            return log;
+        }
+
+        /** Adds a clash; the losses and survivors are those of the whole attack so far. */
+        void add(Battle.Clash clash) {
+            clashes.add(clash);
+            attackerDice = clash.attackerDice();
+            defenderDice = clash.defenderDice();
+            attackerLosses += clash.attackerLosses();
+            defenderLosses += clash.defenderLosses();
+            attackerUnits = clash.attackerUnits();
+            defenderUnits = clash.defenderUnits();
+            attackerFell = clash.attackerFell();
+            if (captured != null) captured = clash.defenderFell();
+            else defenderFell = clash.defenderFell();
+        }
 
         /** Recorded after casualties, so unit counts are the survivors. */
         static BattleLog of(Room room, Party attacker, String defenderId, String defenderName,

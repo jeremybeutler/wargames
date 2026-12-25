@@ -1,15 +1,18 @@
 <script setup>
 // Picks how the next attack is fought. Tactics that can't be used here are shown, disabled, with why.
 import { computed } from 'vue'
-import { TACTICS, tacticRefusal } from './tactics.js'
+import { RISK_TACTICS, TACTICS, tacticRefusal } from './tactics.js'
 
 const props = defineProps({
   modelValue: { type: String, default: 'assault' },
   againstWalls: { type: Boolean, default: false },
   allyNear: { type: Boolean, default: false },
+  /** The game has Risk-style battles. */
+  risk: { type: Boolean, default: false },
 })
 const emit = defineEmits(['update:modelValue'])
-const chosen = computed(() => TACTICS.find(tactic => tactic.key === props.modelValue) || TACTICS[0])
+const tactics = computed(() => props.risk ? RISK_TACTICS : TACTICS)
+const chosen = computed(() => tactics.value.find(tactic => tactic.key === props.modelValue) || tactics.value[0])
 
 function refusal(key) {
   return tacticRefusal(key, { againstWalls: props.againstWalls, allyNear: props.allyNear })
@@ -18,7 +21,7 @@ function refusal(key) {
 
 <template>
   <div class="tactic-picker" role="radiogroup" aria-label="Battle tactic">
-    <button v-for="tactic in TACTICS" :key="tactic.key" type="button" role="radio"
+    <button v-for="tactic in tactics" :key="tactic.key" type="button" role="radio"
       :aria-checked="modelValue === tactic.key && !refusal(tactic.key)" :disabled="Boolean(refusal(tactic.key))"
       :title="refusal(tactic.key) || tactic.short" @click="emit('update:modelValue', tactic.key)">
       <b>{{ tactic.label }}</b><span>{{ refusal(tactic.key) || tactic.short }}</span>
