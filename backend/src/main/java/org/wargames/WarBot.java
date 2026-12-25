@@ -52,6 +52,20 @@ final class WarBot {
             GameSessionController.applyWearRing(room, ringBearer);
         }
 
+        /** Another clash of a Risk-style attack. */
+        default void press(Room room, Party party) {
+            GameSessionController.applyPress(room, party, GameSessionController::rollDie);
+        }
+
+        default void stop(Room room, Party party) {
+            GameSessionController.applyStop(room, party);
+        }
+
+        /** Leaves units in a stronghold just captured. */
+        default void hold(Room room, Party party, int units) {
+            GameSessionController.applyHold(room, party, units);
+        }
+
         default void rest(Room room, Party ringBearer) {
             GameSessionController.applyRest(room, ringBearer);
         }
@@ -84,7 +98,9 @@ final class WarBot {
 
     private void play() {
         try {
-            if (destroyRingIfReady()) return;
+            leaveGarrison();
+            if (!stillMyTurn()) return;
+            if (destroyRingIfReady() || lightBeacon()) return;
             useStandingAbility();
             if (restIfWeary()) return;
             wearRingIfThreatened();
@@ -99,7 +115,7 @@ final class WarBot {
                 if (goal != null && stillMyTurn() && !bot.moved) moveToward(goal[0], goal[1]);
             }
             if (!stillMyTurn()) return;
-            if (destroyRingIfReady()) return;
+            if (destroyRingIfReady() || lightBeacon()) return;
             if (stillMyTurn() && !bot.attacked) attackHereIfWorthIt();
         } catch (RuntimeException refused) {
             // A move or attack the rules refuse just ends the bot's turn; the game must never stall.
@@ -149,6 +165,7 @@ final class WarBot {
             }
             if (choice.wearRing() && canWearRing()) actions.wearRing(room, bot);
             if (mapDistance(bot.x, bot.y, option.x(), option.y()) >= 0.3) actions.move(room, bot, option.x(), option.y());
+            if (lightBeacon()) return;
             if (choice.attack() && stillMyTurn()) {
                 if (isRingBearer() && GameSessionController.atMountDoom(room, bot)) {
                     actions.destroyRing(room, bot);
@@ -158,6 +175,7 @@ final class WarBot {
                 if (target != null) {
                     if (choice.ability() && abilityReady(Heroes.CHARGE, Heroes.DEAD, Heroes.VOICE)) actions.useAbility(room, bot);
                     actions.attack(room, bot, target);
+                    pressOn();
                 }
             }
         } catch (RuntimeException refused) {
@@ -172,7 +190,7 @@ final class WarBot {
 
     /** The enemy party or stronghold the bot stands on, or null. */
     private String targetHere() {
-        return enemies().stream().filter(party -> GameSessionController.sameLocation(bot.x, bot.y, party.x, party.y))
+        return visibleEnemies().stream().filter(party -> GameSessionController.sameLocation(bot.x, bot.y, party.x, party.y))
             .map(party -> party.id).findFirst()
             .orElseGet(() -> room.objectives.stream().filter(city -> !city.owner.equals(bot.team)
                 && GameSessionController.sameLocation(bot.x, bot.y, city.x, city.y)).map(city -> city.id).findFirst().orElse(null));
@@ -180,12 +198,15 @@ final class WarBot {
 
     private Brief brief() {
         List<Option> options = new ArrayList<>();
-        options.add(new Option(false, bot.x, bot.y, "Stay here." + fightAt(bot.x, bot.y, false)));
+        options.add(new Option(false, bot.x, bot.y, "Stay here." + regroupAt(bot.x, bot.y) + fightAt(bot.x, bot.y, false)));
         boolean safe = room.objectives.stream().anyMatch(city -> city.owner.equals(bot.team)
             && GameSessionController.sameLocation(bot.x, bot.y, city.x, city.y));
         if (isRingBearer() && safe && room.corruption > 0) {
             options.add(new Option(true, bot.x, bot.y, "Rest here this whole turn: the Ring's burden drops from "
                 + room.corruption + " to " + Math.max(0, room.corruption - 2) + "."));
+        }
+        for (var site : GameSessionController.beacons(room)) {
+            if (site.owner() == null && !isRingBearer()) addMarch(options, "the beacon at " + site.name(),site.x(),site.y());
         }
         addMarch(options, "Mount Doom", room.mountDoomX, room.mountDoomY);
         for (Party party : room.parties) {
@@ -233,9 +254,24 @@ final class WarBot {
             options.add(new Option(false, toX, toY, "March " + compass(x - bot.x, (y - bot.y) * 0.5) + "." + ends + dangerAt(toX, toY)));
             return;
         }
-        options.add(new Option(false, toX, toY, "March to " + name + (arrives ? ": you arrive this turn." + fightAt(x, y, true)
+        options.add(new Option(false, toX, toY, "March to " + name + (arrives ? ": you arrive this turn." + regroupAt(x, y) + fightAt(x, y, true)
             : String.format(java.util.Locale.ROOT, ": about %d turns away, you get %.0f%% of the way.",
                 (int) Math.ceil(cost / bot.movementMax), reach * 100)) + ends + dangerAt(toX, toY)));
+    }
+
+    /** What ending the turn at this spot wins back, for an army that has lost units. */
+    private String regroupAt(double x, double y) {
+        double fromX = bot.x;
+        double fromY = bot.y;
+        try {
+            bot.x = x;
+            bot.y = y;
+            int back = GameSessionController.regrouping(room, bot);
+            return back == 0 ? "" : " Ending your turn here without attacking wins back " + back + (back == 1 ? " unit." : " units.");
+        } finally {
+            bot.x = fromX;
+            bot.y = fromY;
+        }
     }
 
     /** What an attack at this spot would be, with the odds. Enemies the bot's team can't see are not mentioned. */
@@ -251,13 +287,18 @@ final class WarBot {
         Objective city = defender != null ? null : room.objectives.stream().filter(place -> !place.owner.equals(bot.team)
             && GameSessionController.sameLocation(x, y, place.x, place.y)).findFirst().orElse(null);
         if (defender == null && city == null) return "";
-        String text = String.format(java.util.Locale.ROOT, " Attack = fight %s, %.0f%% to win",
-            defender != null ? defender.name : city.name, 100 * odds(defender, city, moving, null));
+        // In a Risk-style battle a follow-up clash can't fell the Ring-bearer; it can only break the army.
+        boolean scatter = room.riskBattles && GameSessionController.isRingBearer(room, defender) && defender.units > 0;
+        String text = String.format(java.util.Locale.ROOT, " Attack = fight %s, %.0f%% to %s",
+            defender != null ? defender.name : city.name, 100 * odds(defender, city, moving, null),
+            !room.riskBattles ? "win" : (city != null ? "capture it" : scatter ? "destroy the whole army around the bearer" : "defeat it")
+                + " this turn, pressing the attack");
         if (abilityReady(Heroes.CHARGE, Heroes.DEAD, Heroes.VOICE)) {
             text += String.format(java.util.Locale.ROOT, " (%.0f%% with your ability)",
                 100 * odds(defender, city, moving, Heroes.of(bot).key()));
         }
         int left = defender != null ? defender.units : city.units;
+        if (room.riskBattles) return text + "; it has " + left + (left == 1 ? " unit left." : " units left.");
         return text + (left > 0 ? "; a win removes 1 of its " + left + " units."
             : defender != null ? "; a win defeats it." : "; a win captures it.");
     }
@@ -276,6 +317,12 @@ final class WarBot {
                 for (int left = 0; left <= units; left++) {
                     if (chances[left] == 0) continue;
                     bot.units = left;
+                    if (room.riskBattles) {
+                        GameSessionController.Sides sides = GameSessionController.sides(room, guard, bot, null, Battle.Tactic.ASSAULT);
+                        double[] after = Battle.defenderAfter(guard.units, left, sides.attack(), sides.defense());
+                        for (int n = 0; n <= left; n++) next[n] += chances[left] * after[n];
+                        continue;
+                    }
                     GameSessionController.Matchup m = GameSessionController.matchup(room, guard, bot, null);
                     double lose = winOdds(m.attackDice(), m.attackModifier(), m.defenseDice(), m.defenseModifier());
                     next[left] += chances[left] * (1 - lose);
@@ -297,6 +344,7 @@ final class WarBot {
         try {
             bot.moved = moved || moving;
             bot.charge = charge;
+            if (room.riskBattles) return riskOdds(defender, city, Battle.Tactic.ASSAULT).win();
             GameSessionController.Matchup m = GameSessionController.matchup(room, bot, defender, city);
             return winOdds(m.attackDice(), m.attackModifier(), m.defenseDice(), m.defenseModifier());
         } finally {
@@ -330,14 +378,18 @@ final class WarBot {
         text.append("Sauron's Forces also win if they hold every stronghold. Your side wins or loses together.\n\nHOW THE WORLD WORKS\n")
             .append("- Each round every party takes one turn: one march, then one attack on a party or stronghold it has reached. On open plains a full march is about ")
             .append(Math.round(bot.movementMax * 15.0)).append(" miles for you; forest, mountains and ash are slower, and rivers cost extra.\n")
-            .append("- In a battle each side rolls one die per unit, or one if it has none. The higher total wins and ties go to the defender. The loser loses a unit, or falls if it had none left. A stronghold is captured the same way.\n")
+            .append(room.riskBattles
+                ? "- Battles are fought in clashes. In each the attacker rolls up to 3 dice and the defender up to 2, one per unit, or one if there are none. The highest dice meet, then the second highest; each lower die loses its side a unit and ties go to the defender. After a clash the attacker may press on, until one goes against them. A side that loses a die with no units left falls, or is captured if it is a stronghold. The Ring-bearer can only fall in the first clash of an attack.\n"
+                : "- In a battle each side rolls one die per unit, or one if it has none. The higher total wins and ties go to the defender. The loser loses a unit, or falls if it had none left. A stronghold is captured the same way.\n")
+            .append(!room.replenish ? "" : "- An army that ends its turn on a stronghold its side holds, without attacking and with no enemy in sight there, "
+                + "wins back up to " + Reinforcements.REGROUP + " lost units. Garrisons win back 1 every second round. Whoever captures a stronghold may leave units to hold it.\n")
             .append("- Ending a march in mountains or on volcanic ash hides you from the enemy; forest and Mount Doom may. Enemies hide the same way. Meeting or fighting reveals both sides.\n")
             .append("- When the bearer moves to destroy the Ring, every enemy party on Mount Doom, seen or hidden, first fights the bearer once.\n")
             .append("- The Ring is a burden, now ").append(room.corruption).append(" of 12. It grows by 1 each round. At 6 the Eye reveals the bearer once. From 9 the land no longer hides the bearer. At 12 nothing hides the bearer, who also fights worse. ")
             .append("Wearing the Ring hides the bearer until the round ends but adds ").append(bearer != null && Heroes.has(bearer, Heroes.FAITHFUL) ? 1 : 2)
             .append(". A bearer who starts a turn on a friendly stronghold may rest there instead of marching or fighting, which takes away 2; only marching to one does not.\n");
         Heroes.Ability ability = Heroes.of(bot);
-        if (ability != null) text.append("- Your gift, ").append(ability.title()).append(": ").append(ability.text())
+        if (ability != null) text.append("- Your gift, ").append(ability.title()).append(": ").append(ability.text(room.riskBattles))
             .append(!ability.active() ? " It always works." : bot.abilityUsed ? " You have already used it." : " You have not used it yet.").append("\n");
 
         text.append("\nWHAT YOU KNOW (round ").append(room.round).append(")\n");
@@ -351,7 +403,7 @@ final class WarBot {
             if (party == bearer) text.append(", the Ring-bearer");
             if (!friend && party.hidden) text.append(": hidden, whereabouts unknown.\n");
             else {
-                text.append(": ").append(party.units).append(party.units == 1 ? " unit, " : " units, ").append(where(party.x, party.y));
+                text.append(": ").append(party.units).append(room.replenish ? " of " + party.initialUnits + " units, " : party.units == 1 ? " unit, " : " units, ").append(where(party.x, party.y));
                 if (friend) text.append(party.hidden ? ", hidden from the enemy" : ", in the enemy's sight");
                 text.append(".\n");
             }
@@ -404,6 +456,16 @@ final class WarBot {
         return room.events.subList(Math.max(start, room.events.size() - 14), room.events.size());
     }
 
+    private boolean lightBeacon() {
+        if (!stillMyTurn() || isRingBearer()) return false;
+        var site = GameSessionController.available(room,bot);
+        if (site == null) return false;
+        boolean burden = FREE.equals(bot.team) ? room.corruption >= 4 : room.corruption >= 3 && room.corruption < 12;
+        GameSessionController.signal(room,bot,site.name(),burden ? "burden" : "rally");
+        finish();
+        return true;
+    }
+
     private void finish() {
         if (stillMyTurn()) actions.endTurn(room);
     }
@@ -422,11 +484,13 @@ final class WarBot {
 
     private boolean destroyRingIfReady() {
         if (!isRingBearer() || !GameSessionController.atMountDoom(room, bot) || !stillMyTurn()) return false;
-        if (hard && room.round < 30) {
+        if (hard && room.round < 30 && room.riskBattles) {
+            if (survival(visibleEnemies().stream().filter(enemy -> GameSessionController.atMountDoom(room, enemy)).toList()) < 0.5) return false;
+        } else if (hard && room.round < 30) {
             // Each interceptor on the mountain fights the Ring-bearer once; wait if that looks fatal.
             double survive = 1;
             int units = bot.units;
-            for (Party enemy : enemies()) {
+            for (Party enemy : visibleEnemies()) {
                 if (!GameSessionController.atMountDoom(room, enemy)) continue;
                 // The interceptor attacks; the Ring-bearer defends at -1 on the mountain.
                 double lose = winOdds(Battle.dice(enemy), enemy.attackBoost, Math.max(1, units), -1);
@@ -499,26 +563,69 @@ final class WarBot {
     }
 
     private boolean attackHereIfWorthIt() {
-        if (bot.attacked || !stillMyTurn()) return false;
-        Party defender = enemies().stream()
+        if (bot.attacked || bot.forced || !stillMyTurn()) return false;
+        Party defender = visibleEnemies().stream()
             .filter(party -> GameSessionController.sameLocation(bot.x, bot.y, party.x, party.y))
             .findFirst().orElse(null);
         if (defender != null) {
-            double odds = winOdds(Battle.dice(bot), bot.attackBoost, Battle.dice(defender), defenseModifier(defender));
-            if (odds < threshold(defender)) return false;
+            if (worth(defender, null) < threshold(defender)) return false;
             readyChargeForAttack();
             actions.attack(room, bot, defender.id);
+            pressOn();
             return true;
         }
         Objective stronghold = room.objectives.stream()
             .filter(city -> !city.owner.equals(bot.team) && GameSessionController.sameLocation(bot.x, bot.y, city.x, city.y))
             .findFirst().orElse(null);
         if (stronghold == null) return false;
-        double odds = winOdds(Battle.dice(bot), bot.attackBoost, Battle.dice(stronghold), 0);
+        double odds = worth(null, stronghold);
         if (odds < threshold(null) && !(stronghold.units == 0 && odds > 0.3)) return false;
         readyChargeForAttack();
         actions.attack(room, bot, stronghold.id);
+        pressOn();
         return true;
+    }
+
+    /**
+     * How good a fight looks, from 0 to 1. In a Risk-style battle a whole attack trades several units,
+     * so it is the enemy's share of the losses to expect, or the chance to win outright if that is better.
+     */
+    private double worth(Party defender, Objective city) {
+        if (room.riskBattles) {
+            Battle.Odds odds = riskOdds(defender, city, Battle.Tactic.ASSAULT);
+            return Math.max(odds.trade(), odds.win());
+        }
+        return winOdds(Battle.dice(bot), bot.attackBoost, defender != null ? Battle.dice(defender) : Battle.dice(city),
+            defender != null ? defenseModifier(defender) : 0);
+    }
+
+    private Battle.Odds riskOdds(Party defender, Objective city, Battle.Tactic tactic) {
+        GameSessionController.Sides sides = GameSessionController.sides(room, bot, defender, city, tactic);
+        return Battle.odds(bot.units, defender != null ? defender.units : city.units, sides.attack(), sides.defense(), true);
+    }
+
+    /** Presses a Risk-style attack while it still looks good, but never with only the leader left standing. */
+    private void pressOn() {
+        while (room.attack != null && room.attack.attackerId.equals(bot.id)) {
+            String target = room.attack.targetId;
+            Party defender = room.parties.stream().filter(party -> party.id.equals(target)).findFirst().orElse(null);
+            Objective city = defender != null ? null
+                : room.objectives.stream().filter(item -> item.id.equals(target)).findFirst().orElseThrow();
+            double odds = worth(defender, city);
+            // With nobody left defending, one good clash finishes it, and only a unit is at stake.
+            boolean lastBlow = !isRingBearer() && (defender != null ? defender.units : city.units) == 0 && odds > 0.3;
+            if (bot.units == 0 || !lastBlow && odds < (isRingBearer() ? 1.1 : hard ? 0.45 : threshold(defender))) {
+                actions.stop(room, bot);
+                return;
+            }
+            actions.press(room, bot);
+        }
+        leaveGarrison();
+    }
+
+    /** Leaves part of the army to hold a stronghold it has just taken. */
+    private void leaveGarrison() {
+        if (room.hold != null && room.hold.holderId.equals(bot.id)) actions.hold(room, bot, Reinforcements.botLeaves(bot.units));
     }
 
     /** How good the odds must be. The Ring-bearer never picks fights; Sauron risks more for the Ring. */
@@ -526,7 +633,7 @@ final class WarBot {
         if (isRingBearer()) return 1.1;
         if (!hard) return 0.2 + random.nextDouble() * 0.25;
         if (target != null && "frodo".equals(target.id) && "frodo".equals(room.ringHolder)) return 0.35;
-        return 0.55;
+        return room.riskBattles ? 0.49 : 0.55;
     }
 
     private static int defenseModifier(Party defender) {
@@ -551,10 +658,18 @@ final class WarBot {
         if (hard && !FREE.equals(bot.team) && this.bot == doomGuard()) {
             return new double[] {doomX, doomY};
         }
+        double[] refuge = refuge();
+        // Only a fair chance at the Ring itself is worth more than a rest.
+        boolean ringInReach = !FREE.equals(bot.team) && "frodo".equals(room.ringHolder) && ringBearer != null
+            && !ringBearer.hidden && worth(ringBearer, null) >= 0.35;
+        if (refuge != null && !ringInReach) return refuge;
 
         List<Goal> goals = new ArrayList<>();
+        for (var site : GameSessionController.beacons(room)) {
+            if (site.owner() == null && !isRingBearer()) goals.add(new Goal(site.x(),site.y(),1.2));
+        }
         for (Party enemy : visibleEnemies()) {
-            double odds = winOdds(Battle.dice(bot), bot.attackBoost, Battle.dice(enemy), defenseModifier(enemy));
+            double odds = worth(enemy, null);
             double value = 1;
             boolean isBearer = "frodo".equals(enemy.id) && "frodo".equals(room.ringHolder);
             if (isBearer) value = 6;
@@ -562,16 +677,16 @@ final class WarBot {
             if (FREE.equals(bot.team) && ringBearer != null && mapDistance(enemy.x, enemy.y, ringBearer.x, ringBearer.y) < 10) {
                 value = Math.max(value, 2.5);
             }
-            if (hard && odds < (isBearer ? 0.35 : 0.5)) continue;
+            if (hard && odds < (isBearer ? 0.35 : room.riskBattles ? 0.49 : 0.5)) continue;
             goals.add(new Goal(enemy.x, enemy.y, value * odds));
         }
         for (Objective city : room.objectives) {
             if (city.owner.equals(bot.team)) continue;
-            double odds = winOdds(Battle.dice(bot), bot.attackBoost, Battle.dice(city), 0);
+            double odds = worth(null, city);
             // Sauron wins by holding every stronghold; the Free Peoples take them back only when handy.
             double value = FREE.equals(bot.team) ? 0.6 : 1.6;
             if (city.units == 0) value *= 1.5;
-            if (hard && odds < 0.5 && city.units > 0) continue;
+            if (hard && odds < (room.riskBattles ? 0.49 : 0.5) && city.units > 0) continue;
             goals.add(new Goal(city.x, city.y, value * Math.max(odds, 0.15)));
         }
 
@@ -590,6 +705,20 @@ final class WarBot {
         // Nothing worth chasing: the Free Peoples escort the Ring-bearer, Sauron's Forces close on Mount Doom.
         if (FREE.equals(bot.team) && ringBearer != null && ringBearer != bot) return new double[] {ringBearer.x, ringBearer.y};
         return new double[] {doomX, doomY};
+    }
+
+    /**
+     * Where a worn-down army goes to regroup, or null while it can fight on. A hard bot falls back at half
+     * strength, an easy one with no units left. Once there, either stays until it is whole.
+     */
+    private double[] refuge() {
+        if (!room.replenish || bot.units >= bot.initialUnits) return null;
+        if (GameSessionController.regrouping(room, bot) > 0) return new double[] {bot.x, bot.y};
+        if (bot.units > (hard ? bot.initialUnits / 2 : 0)) return null;
+        return room.objectives.stream().filter(city -> city.owner.equals(bot.team) && visibleEnemies().stream()
+                .noneMatch(enemy -> GameSessionController.sameLocation(city.x, city.y, enemy.x, enemy.y)))
+            .min(Comparator.comparingDouble(city -> mapDistance(bot.x, bot.y, city.x, city.y)))
+            .map(city -> new double[] {city.x, city.y}).orElse(null);
     }
 
     /** A hard Sauron team keeps the living party nearest Mount Doom (not Sauron himself) on guard there. */
@@ -660,7 +789,15 @@ final class WarBot {
     private void moveToward(double x, double y) {
         if (mapDistance(bot.x, bot.y, x, y) < 0.3) return;
         double reach = 1;
-        if (actions.cost(room, bot, x, y) > bot.movementRemaining + 0.0001) {
+        double cost = actions.cost(room,bot,x,y);
+        // A forced march can't attack, so it is only worth it to win the race to a beacon.
+        boolean beacon = GameSessionController.beacons(room).stream()
+            .anyMatch(site -> site.owner() == null && mapDistance(site.x(), site.y(), x, y) < 0.3);
+        if (beacon && !isRingBearer() && !bot.forced && !bot.hidden
+                && cost > bot.movementRemaining && cost <= bot.movementRemaining + 5) {
+            GameSessionController.forceMarch(room,bot);
+        }
+        if (cost > bot.movementRemaining + 0.0001) {
             double low = 0;
             double high = 1;
             for (int step = 0; step < 16; step++) {

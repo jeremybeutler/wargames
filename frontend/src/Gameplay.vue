@@ -1,9 +1,24 @@
 <script setup>
+import CampaignChoice from './CampaignChoice.vue'
+import BeaconOrders from './BeaconOrders.vue'
+import SeatMenu from './SeatMenu.vue'
+import { usePolling, shortfall } from './poll'
+const seatMenu = ref(null)
+const { rejoin, reconnecting, startPolling, stopPolling } = usePolling(refresh)
+function continueMarch(point) {
+  startMove(); destination.value = point; updateMovementPreview(point)
+}
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { playSound, soundOn, toggleSound, unlockAudio } from './sounds.js'
+import AudioMenu from './AudioMenu.vue'
+import { playSound } from './sounds.js'
+import { setMusicScene } from './music.js'
 import TacticPicker from './TacticPicker.vue'
 import WotrTutorial from './WotrTutorial.vue'
-import { FLANK_REACH, TACTICS, usableTactic } from './tactics.js'
+import { forgetGame } from './lastGame'
+import ClashScene from './ClashScene.vue'
+import PressCard from './PressCard.vue'
+import HoldCard from './HoldCard.vue'
+import { FLANK_REACH, TACTICS, chanceLine, clashTracker, diceLine, usableTactic } from './tactics.js'
 import QRCode from 'qrcode'
 import TableTalk from './TableTalk.vue'
 import { fromHere, march, pickWay, svgPoints, wildTrack } from './march.js'
@@ -12,15 +27,15 @@ import TroubleCard from './TroubleCard.vue'
 
 const emit = defineEmits(['open-map-editor', 'open-thrones'])
 const roster = [
-  { id: 'frodo', name: 'Frodo', team: 'Free Peoples', army: 'Hobbits', units: 1, start: 'Hobbiton', initial: 'F' },
-  { id: 'theoden', name: 'Théoden', team: 'Free Peoples', army: 'Riders of Rohan', units: 2, start: 'Edoras', initial: 'T' },
-  { id: 'aragorn', name: 'Aragorn', team: 'Free Peoples', army: 'Fellowship', units: 3, start: 'Rivendell', initial: 'A' },
-  { id: 'khamul', name: 'Khamûl', team: "Sauron's Forces", army: 'Easterlings', units: 1, start: 'Rhûn', initial: 'K' },
-  { id: 'saruman', name: 'Saruman', team: "Sauron's Forces", army: 'Uruk-hai', units: 2, start: 'Isengard', initial: 'Sm' },
-  { id: 'sauron', name: 'Sauron', team: "Sauron's Forces", army: 'Orcs', units: 3, start: 'Barad-dûr', initial: 'S' },
+  { id: 'frodo', name: 'Frodo', team: 'Free Peoples', army: 'Hobbits', units: 2, start: 'Hobbiton', initial: 'F' },
+  { id: 'theoden', name: 'Théoden', team: 'Free Peoples', army: 'Riders of Rohan', units: 3, start: 'Edoras', initial: 'T' },
+  { id: 'aragorn', name: 'Aragorn', team: 'Free Peoples', army: 'Fellowship', units: 4, start: 'Rivendell', initial: 'A' },
+  { id: 'khamul', name: 'Khamûl', team: "Sauron's Forces", army: 'Easterlings', units: 2, start: 'Rhûn', initial: 'K' },
+  { id: 'saruman', name: 'Saruman', team: "Sauron's Forces", army: 'Uruk-hai', units: 3, start: 'Isengard', initial: 'Sm' },
+  { id: 'sauron', name: 'Sauron', team: "Sauron's Forces", army: 'Orcs', units: 4, start: 'Barad-dûr', initial: 'S' },
   // The 8-player expansion
-  { id: 'elves', name: 'Galadriel', team: 'Free Peoples', army: 'Elves', units: 2, start: 'Lothlórien', initial: 'G', expansion: true },
-  { id: 'witchking', name: 'Witch-king', team: "Sauron's Forces", army: 'Ringwraiths', units: 2, start: 'Minas Morgul', initial: 'W', expansion: true },
+  { id: 'elves', name: 'Galadriel', team: 'Free Peoples', army: 'Elves', units: 3, start: 'Lothlórien', initial: 'G', expansion: true },
+  { id: 'witchking', name: 'Witch-king', team: "Sauron's Forces", army: 'Ringwraiths', units: 3, start: 'Minas Morgul', initial: 'W', expansion: true },
 ]
 // Leaders a party may be represented by (first is the default), and their map initials.
 const representatives = {
@@ -75,6 +90,16 @@ const code = ref('')
 const playerName = ref('')
 const hostName = ref('')
 const mapWidthMiles = ref(1200)
+const revised = ref(false)
+function aimBeacon(site) {
+  if (!canMove.value || ownTrouble.value || isSubmitting.value || site.owner) return
+  startMove()
+  destination.value = {x:site.x,y:site.y}
+  updateMovementPreview(destination.value)
+}
+function issueOrder(path,data) {
+  submitAction(path,{characterId:ownParty.value.id,...data})
+}
 const playerCount = ref(6)
 // Table talk for the game, chosen by the host: off, text, voice or both.
 const chatMode = ref('text')
@@ -88,13 +113,15 @@ function teamColor(side) {
   return side === 'Free Peoples' ? '#8fd0bd' : side ? '#ee9a78' : ''
 }
 const hostRoster = computed(() => roster.filter(party => !party.expansion || playerCount.value === 8))
+const hostTeamUnits = computed(() => hostRoster.value
+  .filter(party => party.team === 'Free Peoples').reduce((sum, party) => sum + party.units, 0))
 const rulesOpen = ref(false)
 // The illustrated walkthrough: shown once to each player when their campaign starts.
-const TUTORIAL_KEY = 'wotr-tutorial-seen'
+const tutorialKey = () => game.value?.rulesVersion >= 2 ? 'wotr-fires-seen' : 'wotr-tutorial-seen'
 const tutorialOpen = ref(false)
 function closeTutorial() {
   tutorialOpen.value = false
-  try { localStorage.setItem(TUTORIAL_KEY, '1') } catch { /* private mode */ }
+  try { localStorage.setItem(tutorialKey(), '1') } catch { /* private mode */ }
 }
 function closeRulesOnEscape(event) {
   if (event.key === 'Escape') rulesOpen.value = false
@@ -150,8 +177,6 @@ function onCompactChange(event) {
   isCompact.value = event.matches
   if (!event.matches) mobileDetailsOpen.value = false
 }
-let pollTimer = null
-let pollInFlight = false
 let previewRequestId = 0
 let mapPointer = null
 let mapPinch = null
@@ -207,7 +232,7 @@ const ownParty = computed(() =>
   game.value?.parties.find(party => party.id === game.value.ownCharacterId) || null)
 const activeParty = computed(() =>
   game.value?.parties.find(party => party.id === game.value.activeCharacter) || null)
-const isMyTurn = computed(() =>
+const isMyTurn = computed(() => !game.value?.clock?.paused && !game.value?.clock?.covered && !game.value?.clock?.finishing &&
   Boolean(ownParty.value && activeParty.value?.id === ownParty.value.id && ownParty.value.alive
     && !game.value.winner))
 const freeSeats = computed(() =>
@@ -340,6 +365,26 @@ const allyNear = computed(() => Boolean(ownParty.value && ownParty.value.x !== n
 function targetTactic(target) {
   return usableTactic(tactic.value, { againstWalls: target?.kind === 'city', allyNear: allyNear.value })
 }
+// Risk-style battles: the server says what each target takes and how likely it is.
+const risk = computed(() => Boolean(game.value?.riskBattles))
+const attackOption = target => (game.value?.attackOptions || []).find(option => option.targetId === target?.id)
+function attackChance(target) {
+  const option = attackOption(target)
+  const used = targetTactic(target)
+  return option?.tactics[used] ? chanceLine(option.goal, option.tactics[used], used) : ''
+}
+function attackDetail(target) {
+  const odds = attackOption(target)?.tactics[targetTactic(target)]
+  if (odds) return `Your ${diceLine(odds.attackDice)} against ${diceLine(odds.defenseDice)} · ${attackChance(target)}`
+  return `${target.label} · your ${attackDice(ownParty.value)} vs ${target.defenseDice ?? '?'} ${target.defenseDice === 1 ? 'die' : 'dice'}`
+}
+/** The attack this player may press right now, once its last clash has played. */
+const pressing = computed(() => (isMyTurn.value && !game.value?.winner && !clash.value && game.value?.press) || null)
+/** A stronghold this player has just captured and may leave units in, once the battle has played. */
+const holding = computed(() => (isMyTurn.value && !game.value?.winner && !clash.value && game.value?.hold) || null)
+// Bigger armies that win units back (newer games); the server says how many the active player would.
+const replenish = computed(() => Boolean(game.value?.replenish))
+const endTurnLabel = computed(() => (game.value?.regroup ? `End turn · win back ${game.value.regroup}` : 'End turn'))
 const contactTargets = computed(() => {
   if (!ownParty.value || !isMyTurn.value) return []
   const defenders = visibleParties.value.filter(party =>
@@ -360,7 +405,7 @@ const contactTargets = computed(() => {
       id: city.id,
       label: `${city.name} · garrison ${garrison(city)}`,
       name: city.name,
-      defenseDice: Math.max(1, city.units ?? 0),
+      defenseDice: defenseDice({ units: city.units ?? 0 }),
       kind: 'city',
     }))
 })
@@ -375,6 +420,8 @@ async function answerTrouble(pressOn) {
 
 /** A stronghold's garrison, e.g. "4 / 6"; older saved games have none. */
 function garrison(city) {
+  // Units left behind can take a garrison past its starting size.
+  if (city.units > city.initialUnits) return String(city.units)
   return `${city.units ?? 0} / ${city.initialUnits ?? 0}`
 }
 
@@ -409,7 +456,7 @@ function burdenPipClass(n) {
 }
 const isRingBearer = computed(() =>
   Boolean(ownParty.value?.id === 'frodo' && ownParty.value.alive && game.value?.ringHolder === 'frodo'))
-const canWearRing = computed(() =>
+const canWearRing = computed(() => !game.value?.forced &&
   isRingBearer.value && isMyTurn.value && !ownParty.value.trouble && !ownParty.value.ringWorn && !ownParty.value.attacked
     && (game.value.corruption ?? 0) < (game.value.burdenMax ?? 12))
 const onFriendlyStronghold = computed(() => {
@@ -513,18 +560,19 @@ const teamUnits = computed(() =>
   (game.value?.seats || []).filter(seat => seat.team === 'Free Peoples')
     .reduce((sum, seat) => sum + seat.initialUnits, 0))
 
-// One die per army unit; a leader standing alone still rolls one.
-function partyDice(party) {
+// One die per army unit; a leader standing alone still rolls one. Risk-style battles stop at three
+// dice attacking and two defending.
+function partyDice(party, most) {
   if (party?.units === null || party?.units === undefined) return null
-  return Math.max(1, party.units)
+  return Math.max(1, risk.value ? Math.min(most, party.units) : party.units)
 }
 
 function attackDice(party) {
-  return partyDice(party)
+  return partyDice(party, 3)
 }
 
 function defenseDice(party) {
-  return partyDice(party)
+  return partyDice(party, 2)
 }
 
 function sameMapPoint(x1, y1, x2, y2) {
@@ -591,15 +639,15 @@ function tileMapMarkers(markers) {
 }
 
 async function apiRequest(url, options = {}) {
-  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) }
-  const response = await fetch(url, { ...options, headers })
+  const headers = { 'Content-Type': 'application/json', 'X-Visible': document.hidden ? '0' : '1', ...(options.headers || {}) }
+  const response = await fetch(url, { signal:AbortSignal.timeout(15000), ...options, headers })
   const contentType = response.headers.get('content-type') || ''
   const payload = contentType.includes('json') ? await response.json() : await response.text()
   if (!response.ok) {
     const message = payload && typeof payload === 'object'
       ? payload.message || payload.error || payload.detail
       : payload
-    throw new Error(message || `Request failed (${response.status})`)
+    throw Object.assign(new Error(message || `Request failed (${response.status})`), {status:response.status})
   }
   return payload
 }
@@ -635,6 +683,19 @@ function refreshSavedSessions() {
     name: seat.seatId === 'host' ? 'Host' : roster.find(item => item.id === seat.seatId)?.name || seat.seatId,
   })).sort((left, right) => left.code.localeCompare(right.code) || left.name.localeCompare(right.name))
 }
+
+/** The latest seats on this device in either campaign, newest first, for the start page. */
+const recentGames = computed(() => {
+  if (currentView.value !== 'home') return []
+  let thrones = []
+  try { thrones = JSON.parse(localStorage.getItem('thrones-saved-seats') || '[]') } catch { /* private mode */ }
+  const ring = savedSessions.value.length ? readSavedSeats() : []
+  return [...ring.slice(-3).reverse().map(seat => ({ ...seat, campaign: 'War of the Ring', query: 'game' })),
+    ...(Array.isArray(thrones) ? thrones : []).filter(seat => seat?.code && seat?.seatId).slice(-3).reverse()
+      .map(seat => ({ ...seat, campaign: 'The Iron Throne', query: 'thrones' }))]
+    .map(seat => ({ ...seat, name: seat.seatId.charAt(0).toUpperCase() + seat.seatId.slice(1),
+      href: `/?${seat.query}=${encodeURIComponent(seat.code)}&seat=${encodeURIComponent(seat.seatId)}` }))
+})
 
 function setGameAddress(gameCode, seatId) {
   const url = new URL(window.location.href)
@@ -754,7 +815,7 @@ async function hostGame() {
   try {
     const response = await apiRequest('/api/games', {
       method: 'POST',
-      body: JSON.stringify({ playerName: hostName.value, mapWidthMiles: mapWidthMiles.value, players: playerCount.value, chatMode: chatMode.value }),
+      body: JSON.stringify({ playerName: hostName.value, signals: revised.value, mapWidthMiles: mapWidthMiles.value, players: playerCount.value, chatMode: chatMode.value }),
     })
     saveGame(response)
   } catch (requestError) {
@@ -776,8 +837,8 @@ async function findGame() {
       emit('open-thrones', wanted)
       return
     }
-    const room = await apiRequest(`/api/games/${encodeURIComponent(wanted)}`)
-    if (room.status !== 'lobby') throw new Error('This campaign has already started.')
+    const room = await apiRequest(`/api/games/${encodeURIComponent(wanted)}`).catch(e => { if(e.status!==403) throw e; return {} })
+    if (room.status !== "lobby") return seatMenu.value.open(true)
     game.value = room
     code.value = room.code
     currentView.value = 'seat'
@@ -812,37 +873,18 @@ async function joinSeat() {
   }
 }
 
-async function refreshGame() {
-  if (!code.value || !currentSeat.value) return
-  try {
-    const response = await apiRequest(`/api/games/${encodeURIComponent(code.value)}`, {
-      headers: gameHeaders(),
-    })
-    game.value = response
-    if (response.status === 'campaign' && !['campaign', 'character'].includes(currentView.value)) {
-      currentView.value = defaultCampaignView(response)
-    }
-    if (response.status === 'lobby') currentView.value = 'lobby'
-  } catch (requestError) {
-    error.value = requestError.message
-    stopPolling()
+async function refresh(valid) {
+  if (!code.value || !currentSeat.value || isSubmitting.value) return
+  const response = await apiRequest('/api/games/'+encodeURIComponent(code.value), { headers:gameHeaders() })
+  if (!valid() || isSubmitting.value) return
+  if (!game.value) rememberGameSession(response)
+  game.value = response
+  if (response.status === 'campaign' && !['campaign','character'].includes(currentView.value)) {
+    currentView.value = defaultCampaignView(response)
   }
+  if (response.status === 'lobby') currentView.value = 'lobby'
 }
-
-function beginPolling() {
-  stopPolling()
-  pollTimer = window.setInterval(async () => {
-    if (pollInFlight) return
-    pollInFlight = true
-    await refreshGame()
-    pollInFlight = false
-  }, 2000)
-}
-
-function stopPolling() {
-  if (pollTimer) window.clearInterval(pollTimer)
-  pollTimer = null
-}
+const beginPolling = startPolling
 
 // The host can seat bots in the lobby: one seat at a time, or every open seat at once.
 // AI bots are offered only when the server has an API key for them.
@@ -960,8 +1002,8 @@ watch(movementPreview, preview => { if (!preview) moveWays.value = [] })
 function wayNote(way) {
   if (way.remaining < -0.0001) return 'Too far this turn'
   const points = `${way.movementPoints.toFixed(1)} pts`
-  if (way.way === 'wilds') return points
-  return `${points}${way.complete ? '' : ', stops partway'} · seen by all · 1 in 6 risk`
+  if (way.way === 'wilds') return points + (way.complete ? '' : shortfall(game.value,way))
+  return `${points}${way.complete ? '' : shortfall(game.value,way)} · seen by all · 1 in 6 risk`
 }
 
 function startMove() {
@@ -1088,7 +1130,9 @@ function startPointerPan(pointerId, point, moved = false) {
 const { line: routeLine, pressIcon } = useRouteDrag({
   world: mapWorld,
   canMove,
-  markers: campaignMapMarkers,
+  // A beacon is a place to march to as well.
+  markers: computed(() => [...campaignMapMarkers.value,
+    ...(game.value?.beacons || []).map(site => ({ key: `beacon:${site.name}`, x: site.x, y: site.y }))]),
   origin: () => (ownParty.value && ownParty.value.x !== null ? { x: ownParty.value.x, y: ownParty.value.y } : null),
   ownIcon: '.map-icon-marker.own .campaign-party-icon',
   controls: '.map-zoom-controls, .away-recap, .map-marker-info',
@@ -1259,7 +1303,7 @@ function toggleMapMarker(marker) {
 }
 
 function canAttackMarker(marker) {
-  return isMyTurn.value && !ownParty.value?.attacked
+  return isMyTurn.value && !ownParty.value?.attacked && !game.value.forced
     && contactTargets.value.some(target => target.id === marker.id)
 }
 
@@ -1267,6 +1311,20 @@ async function attack(targetId) {
   if (!ownParty.value) return
   const target = contactTargets.value.find(item => item.id === targetId)
   await submitAction('attack', { characterId: ownParty.value.id, targetId, tactic: targetTactic(target) })
+}
+
+async function pressAttack() {
+  if (ownParty.value) await submitAction('press', { characterId: ownParty.value.id })
+}
+
+async function stopAttack() {
+  if (!ownParty.value) return
+  await submitAction('stop', { characterId: ownParty.value.id })
+  if (!error.value) closeClash()
+}
+
+async function leaveGarrison(units) {
+  if (ownParty.value) await submitAction('hold', { characterId: ownParty.value.id, units })
 }
 
 async function endTurn() {
@@ -1289,14 +1347,9 @@ async function copyJoinLink() {
 }
 
 async function openSeat(gameCode, seatId) {
-  const response = await apiRequest(`/api/games/${encodeURIComponent(gameCode)}`, {
-    headers: gameHeaders(seatId),
-  })
   code.value = gameCode
-  game.value = response
-  rememberGameSession(response)
-  currentView.value = response.status === 'campaign' ? defaultCampaignView(response) : 'lobby'
-  beginPolling()
+  currentSeat.value = seatId
+  return startPolling(true)
 }
 
 async function resumeSavedSession(session) {
@@ -1314,6 +1367,7 @@ async function resumeSavedSession(session) {
 
 function backHome() {
   stopPolling()
+  forgetGame(code.value)
   game.value = null
   code.value = ''
   currentSeat.value = ''
@@ -1410,6 +1464,56 @@ function battleScene(log) {
   }
 }
 
+/** The camera dives to the battlefield (TV mode already follows the action itself). */
+function diveTo(scene) {
+  if (!following.value || !mapWorld.value || scene.x === null || tvMode.value) return
+  savedCamera = savedCamera || { zoom: mapZoom.value, pan: { ...mapPan.value } }
+  cameraMoving.value = true
+  focusMapOn(scene.x, scene.y, isCompact.value ? 2.6 : 2.2)
+}
+
+function returnCamera() {
+  if (savedCamera && mapWorld.value) {
+    mapZoom.value = savedCamera.zoom
+    mapPan.value = clampMapPan(savedCamera.pan, savedCamera.zoom)
+  }
+  savedCamera = null
+  window.setTimeout(() => { cameraMoving.value = false }, 900)
+}
+
+// ---------- Risk-style battles: one scene for the whole attack, a clash at a time ----------
+const clash = ref(null)
+const clashes = clashTracker()
+
+function playClashes(log, from) {
+  if (clash.value?.log.id === log.id) {
+    clash.value = { ...clash.value, log }
+    return
+  }
+  const scene = battleScene(log)
+  const party = id => (game.value?.parties || []).find(item => item.id === id)
+  const color = team => (team === 'Free Peoples' ? '#6fb3a2' : '#d8643f')
+  const image = name => (hasPortrait(name) ? portraitUrl(name) : '')
+  const carries = id => id === 'frodo' && game.value?.ringHolder === 'frodo'
+  clash.value = {
+    log, from,
+    title: `${scene.stronghold ? 'The siege of' : 'Battle near'} ${scene.place || 'the wilds'}`,
+    attacker: { name: log.attacker, role: `${party(log.attackerId)?.army || ''} · attacking`, image: image(log.attacker), color: color(scene.attackerTeam) },
+    defender: { name: log.defender, role: scene.stronghold ? 'Garrison · defending' : `${party(log.defenderId)?.army || ''} · defending`,
+      image: scene.stronghold ? '' : image(log.defender), color: color(scene.defenderTeam), castle: scene.stronghold },
+    mine: scene.viewer || '',
+    bearer: carries(log.attackerId) ? 'attacker' : carries(log.defenderId) ? 'defender' : '',
+    commands: log.attackerId === ownParty.value?.id,
+  }
+  diveTo(scene)
+}
+
+function closeClash() {
+  if (!clash.value) return
+  clash.value = null
+  returnCamera()
+}
+
 function playBattle(log) {
   clearBattleTimers()
   const sceneId = ++battleSceneCount
@@ -1428,12 +1532,7 @@ function playBattle(log) {
     finishBattleScene()
     return
   }
-  // The camera dives to the battlefield (TV mode already follows the action itself).
-  if (following.value && mapWorld.value && scene.x !== null && !tvMode.value) {
-    savedCamera = savedCamera || { zoom: mapZoom.value, pan: { ...mapPan.value } }
-    cameraMoving.value = true
-    focusMapOn(scene.x, scene.y, isCompact.value ? 2.6 : 2.2)
-  }
+  diveTo(scene)
   playSound('drums')
   const at = (ms, step) => battleTimers.push(window.setTimeout(() => { if (battleOverlay.value && battleSceneCount === sceneId) step() }, ms))
   at(BATTLE_BEATS.faceoff, () => { battleOverlay.value.phase = 'faceoff' })
@@ -1516,12 +1615,7 @@ function skipBattle() {
 function closeBattle() {
   clearBattleTimers()
   battleOverlay.value = null
-  if (savedCamera && mapWorld.value) {
-    mapZoom.value = savedCamera.zoom
-    mapPan.value = clampMapPan(savedCamera.pan, savedCamera.zoom)
-  }
-  savedCamera = null
-  window.setTimeout(() => { cameraMoving.value = false }, 900)
+  returnCamera()
 }
 
 /** Unit pips for one side: filled before the battle, with the one lost this battle marked. */
@@ -1604,96 +1698,39 @@ watch(() => [game.value?.code, game.value?.status, isCompact.value, mapWorld.val
   requestAnimationFrame(centerOnOwnParty)
 })
 
-watch(() => [game.value?.code, game.value?.lastBattle?.id], ([gameCode, battleId]) => {
+/** A party that marched into the fight arrives on the map before the dice roll. */
+function afterMarch(show) {
+  const now = performance.now()
+  const marching = travelTrails.value.reduce((wait, trail) => Math.max(wait, trail.start + trail.duration - now), 0)
+  window.clearTimeout(battleAfterMarchTimer)
+  if (marching > 0) battleAfterMarchTimer = window.setTimeout(show, marching + 350)
+  else show()
+}
+
+watch(() => [game.value?.code, game.value?.lastBattle?.id, game.value?.lastBattle?.clashes?.length, game.value?.lastBattle?.open], ([gameCode, battleId]) => {
   if (!gameCode) return
   if (gameCode !== seenBattleGame) {
     // Don't replay a battle that happened before this screen opened.
     seenBattleGame = gameCode
     seenBattleId = battleId ?? null
+    clashes.seen(game.value.lastBattle)
+    return
+  }
+  const battle = game.value.lastBattle
+  if (battle?.clashes?.length) {
+    const from = clashes.fresh(battle)
+    if (from >= 0) afterMarch(() => playClashes(game.value?.lastBattle?.id === battle.id ? game.value.lastBattle : battle, from))
+    else if (clash.value?.log.id === battle.id) clash.value = { ...clash.value, log: battle }
     return
   }
   if (battleId && battleId !== seenBattleId) {
     seenBattleId = battleId
-    // A party that marched into the fight arrives on the map before the dice roll.
-    const battle = game.value.lastBattle
-    const now = performance.now()
-    const marching = travelTrails.value.reduce((wait, trail) => Math.max(wait, trail.start + trail.duration - now), 0)
-    window.clearTimeout(battleAfterMarchTimer)
-    if (marching > 0) battleAfterMarchTimer = window.setTimeout(() => playBattle(battle), marching + 350)
-    else playBattle(battle)
+    afterMarch(() => playBattle(battle))
   }
 })
 let battleAfterMarchTimer = 0
 
-// Background music: local audio files played by plain Audio objects (no visible player).
-// The lobby and setup screens play the theme; the campaign plays the ambience track. Both
-// live in frontend/public/music/, which is kept out of git and deploys, so the button only
-// appears where a file exists. If one track is missing, the other plays everywhere.
-const MUSIC_TRACKS = { lobby: '/music/theme.mp3', campaign: '/music/ambience.mp3' }
-const availableTracks = ref({})
-const musicOn = ref(false)
-const musicPlayers = {}
-const musicTrack = computed(() => {
-  const wanted = ['campaign', 'character'].includes(currentView.value) ? 'campaign' : 'lobby'
-  if (availableTracks.value[wanted]) return wanted
-  return Object.keys(MUSIC_TRACKS).find(track => availableTracks.value[track]) || ''
-})
-const musicAvailable = computed(() => Boolean(musicTrack.value))
-
-async function checkMusicAvailable() {
-  const found = {}
-  await Promise.all(Object.entries(MUSIC_TRACKS).map(async ([track, url]) => {
-    try {
-      const response = await fetch(url, { method: 'HEAD' })
-      // Vite's dev server answers unknown paths with the page itself, so check the type too.
-      found[track] = response.ok && (response.headers.get('content-type') || '').startsWith('audio/')
-    } catch {
-      found[track] = false
-    }
-  }))
-  availableTracks.value = found
-}
-
-function musicPlayer(track) {
-  if (!musicPlayers[track]) {
-    const audio = new Audio(MUSIC_TRACKS[track])
-    audio.loop = true
-    audio.volume = 0.4
-    audio.preload = 'none'
-    musicPlayers[track] = audio
-  }
-  return musicPlayers[track]
-}
-
-function pauseAllMusic() {
-  Object.values(musicPlayers).forEach(audio => audio.pause())
-}
-
-// Each track keeps its place, so returning to the lobby resumes the theme where it left off.
-async function playMusicTrack(track) {
-  Object.entries(musicPlayers).forEach(([name, audio]) => { if (name !== track) audio.pause() })
-  if (!track) return
-  try {
-    await musicPlayer(track).play()
-  } catch {
-    musicOn.value = false
-    error.value = 'The music could not be played.'
-  }
-}
-
-async function toggleMusic() {
-  if (musicOn.value) {
-    pauseAllMusic()
-    musicOn.value = false
-    return
-  }
-  musicOn.value = true
-  await playMusicTrack(musicTrack.value)
-}
-
-watch(musicTrack, track => {
-  if (musicOn.value) void playMusicTrack(track)
-})
+watch(currentView, view => setMusicScene(['campaign', 'character'].includes(view) ? 'campaign' : 'lobby'), { immediate: true })
 
 // ---------- Quick test games (local development only) ----------
 // scripts/test-game.ps1 opens one tab per seat, all sharing a random group id:
@@ -1795,7 +1832,7 @@ watch(error, text => {
 const victoryDismissed = ref('')
 const victoryScreen = computed(() => {
   const current = game.value
-  if (!current?.winner || battleOverlay.value || victoryDismissed.value === current.code) return null
+  if (!current?.winner || battleOverlay.value || clash.value || victoryDismissed.value === current.code) return null
   if (!['campaign', 'character'].includes(currentView.value)) return null
   const winner = current.winner
   const ownTeam = ownParty.value?.team
@@ -1850,11 +1887,11 @@ function recapEntry(text) {
     const rivers = match[4] ? ` · ${match[4]} river${match[4] === '1' ? '' : 's'}` : ''
     return { kind: 'move', icon: '➜', who: match[1], what: 'moved', detail: `${Math.round(Number(match[2]))} mi${rivers}` }
   }
-  match = text.match(/^(.+?) attacked (.+?): (.+?) vs\. (.+?)\. (.+)$/)
+  match = text.match(/^(.+?) (attacked|pressed the attack on) (.+?): (.+?) vs\. (.+?)\. (.+)$/)
   if (match) {
-    const fell = /was defeated\.$/.test(match[5])
-    return { kind: fell ? 'fall' : 'battle', icon: '⚔', who: match[1], what: `attacked ${match[2]}`,
-      detail: `${match[5].replace(/\.$/, '')} · rolled ${match[3]} vs ${match[4]}` }
+    const fell = /was defeated\.$/.test(match[6])
+    return { kind: fell ? 'fall' : 'battle', icon: '⚔', who: match[1], what: `${match[2]} ${match[3]}`,
+      detail: `${match[6].replace(/\.$/, '')} · rolled ${match[4]} vs ${match[5]}` }
   }
   match = text.match(/^(.+?) has fallen\.$/)
   if (match) return { kind: 'fall', icon: '☠', who: match[1], what: 'has fallen', detail: '' }
@@ -1970,14 +2007,14 @@ let glideTimer = 0
 watch(() => game.value?.status === 'campaign' && Boolean(game.value?.ownCharacterId), playing => {
   if (!playing || tutorialOpen.value) return
   let seen = true
-  try { seen = Boolean(localStorage.getItem(TUTORIAL_KEY)) } catch { /* private mode */ }
+  try { seen = Boolean(localStorage.getItem(tutorialKey())) } catch { /* private mode */ }
   if (!seen) tutorialOpen.value = true
 }, { immediate: true })
 function glideCamera(x, y) {
   cameraMoving.value = true
   focusMapOn(x, y, Math.max(mapZoom.value, 1.3))
   window.clearTimeout(glideTimer)
-  glideTimer = window.setTimeout(() => { if (!battleOverlay.value) cameraMoving.value = false }, 950)
+  glideTimer = window.setTimeout(() => { if (!battleOverlay.value && !clash.value) cameraMoving.value = false }, 950)
 }
 watch(() => [activeParty.value?.id, activeParty.value?.x, activeParty.value?.y], () => {
   if (routeLine.value) return
@@ -1985,7 +2022,7 @@ watch(() => [activeParty.value?.id, activeParty.value?.x, activeParty.value?.y],
     followActiveParty()
     return
   }
-  if (!following.value || battleOverlay.value || movementMode.value || mapPointers.size) return
+  if (!following.value || battleOverlay.value || clash.value || movementMode.value || mapPointers.size) return
   if (!['campaign', 'character'].includes(currentView.value)) return
   const party = activeParty.value
   if (!party || party.x === null || party.x === undefined) return
@@ -1993,14 +2030,12 @@ watch(() => [activeParty.value?.id, activeParty.value?.x, activeParty.value?.y],
 })
 
 onMounted(async () => {
-  window.addEventListener('pointerdown', unlockAudio)
   refreshSavedSessions()
   window.addEventListener('storage', refreshSavedSessions)
   window.addEventListener('resize', onWindowResize)
   void migrateLegacySeatTokens().then(async () => {
     if (!(await quickTestFromUrl())) await showGameFromUrl()
   })
-  void checkMusicAvailable()
   compactQuery?.addEventListener?.('change', onCompactChange)
   try {
     await loadMapPlaces()
@@ -2016,10 +2051,9 @@ onBeforeUnmount(() => {
   window.clearTimeout(suppressMapClickTimer)
   window.removeEventListener('storage', refreshSavedSessions)
   window.removeEventListener('resize', onWindowResize)
-  pauseAllMusic()
+  setMusicScene('')
   clearBattleTimers()
   compactQuery?.removeEventListener?.('change', onCompactChange)
-  window.removeEventListener('pointerdown', unlockAudio)
 })
 </script>
 
@@ -2031,14 +2065,16 @@ onBeforeUnmount(() => {
       :mode="game.chatMode" :side-color="teamColor"
       :left="currentView === 'campaign' && !isCompact ? (tvMode ? '344px' : '264px') : '14px'" />
     <header class="game-topbar">
-      <a class="game-brand" href="#" aria-label="War Games home" @click.prevent="backHome">
-        <span class="game-brand-mark">W</span>
+      <a class="game-brand" href="#" :aria-label="game ? 'Back to start page' : 'War Games home'" :title="game ? 'Back to start page' : null" @click.prevent="backHome">
+        <span class="game-brand-mark"><svg v-if="game" viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M15.5 3 6.500 12l9 9 2.200-2.200L10.900 12l6.800-6.800z" /></svg><template v-else>W</template></span>
         <span><strong>WARGAMES</strong><small>FIELD CAMPAIGN</small></span>
       </a>
       <div class="game-topbar-title">
         {{ currentView === 'host' ? 'HOST SETUP' : currentView === 'seat' ? 'JOIN CAMPAIGN' : currentView === 'lobby' ? 'GAME LOBBY' : currentView === 'character' ? `${ownParty?.name || 'CHARACTER'} · ${isMyTurn ? 'YOUR TURN' : 'WAITING'}` : currentView === 'campaign' ? 'CAMPAIGN' : currentView === 'home' ? 'CHOOSE CAMPAIGN' : 'JOIN GAME' }}
       </div>
       <div class="game-topbar-actions">
+        <SeatMenu ref="seatMenu" :game="game" :seat="currentSeat" :code="code || joinCode" kind="games"
+          :offline="reconnecting" :lost="rejoin" :player="ownParty" :can-move="canMove" @continue="continueMarch" @exit="backHome" />
         <span v-if="game" class="game-status"><i></i>{{ game.status === 'lobby' ? 'WAITING' : `ROUND ${game.round}` }}</span>
         <nav v-if="game?.status === 'campaign' && !isHost" class="game-view-switcher" aria-label="Campaign views">
           <button type="button" :class="{ selected: currentView === 'character' }" @click="currentView = 'character'">My character</button>
@@ -2046,23 +2082,18 @@ onBeforeUnmount(() => {
         </nav>
         <button v-if="isHost && game?.status === 'campaign'" class="rules-toggle tv-toggle" type="button"
           :aria-pressed="tvMode" @click="toggleTvMode">{{ tvMode ? 'Exit TV' : 'TV mode' }}</button>
-        <button class="sound-toggle" type="button" :aria-pressed="soundOn"
-          :aria-label="soundOn ? 'Mute sound effects' : 'Turn on sound effects'"
-          :title="soundOn ? 'Sound effects on' : 'Sound effects off'" @click="toggleSound">{{ soundOn ? '🔊' : '🔇' }}</button>
+        <AudioMenu />
         <button v-if="game?.status === 'campaign'" class="rules-toggle" type="button" :aria-expanded="chronicleOpen"
           aria-label="Chronicle" title="The chronicle of this war" @click="chronicleOpen = !chronicleOpen"><span class="chronicle-icon" aria-hidden="true">📜</span><span class="chronicle-label">Chronicle</span></button>
         <button v-if="game" class="rules-toggle tutorial-toggle" type="button" aria-label="How to play" title="How to play"
           @click="tutorialOpen = true"><span class="tutorial-icon" aria-hidden="true">?</span><span class="tutorial-label">How to play</span></button>
         <button v-if="game" class="rules-toggle" type="button" :aria-expanded="rulesOpen"
           @click="rulesOpen = !rulesOpen">Rules</button>
-        <button v-if="musicAvailable" class="music-toggle" :class="{ playing: musicOn }" type="button"
-          :aria-pressed="musicOn" :aria-label="musicOn ? 'Stop background music' : `Play background music (${musicTrack === 'campaign' ? 'campaign' : 'lobby'} track)`"
-          :title="musicOn ? 'Stop music' : 'Play music'" @click="toggleMusic">♪</button>
         <button class="map-editor-link" type="button" @click="emit('open-map-editor')">Map editor</button>
       </div>
     </header>
 
-    <WotrTutorial v-if="tutorialOpen" :team="ownParty?.team || ''" @close="closeTutorial"
+    <WotrTutorial v-if="tutorialOpen" :team="ownParty?.team || ''" :fires="game?.rulesVersion >= 2" :risk="risk" :replenish="replenish" @close="closeTutorial"
       @rules="closeTutorial(); rulesOpen = true" />
     <div v-if="rulesOpen" class="rules-backdrop" @click.self="rulesOpen = false">
       <section class="rules-sheet" role="dialog" aria-modal="true" aria-labelledby="rules-title">
@@ -2080,6 +2111,11 @@ onBeforeUnmount(() => {
           <li>Turn order is shuffled once at the start and repeats every round.</li>
           <li>On your turn you may move once and attack once, in that order. You can't move after attacking. Then end your turn.</li>
         </ul>
+        <template v-if="game?.rulesVersion >= 2">
+          <h3>Fires of Middle-earth</h3>
+          <p>The first party to light each beacon reveals its position and ends its turn. Rally two units, or change the burden by three. The Free Peoples relieve it. Sauron increases it and can wake the Eye.</p>
+          <p>Aim beyond your range to march partway, then continue next turn. Before moving, a forced march gives five extra movement points at the cost of three next turn. You remain visible for the round, and cannot attack or wear the Ring this turn.</p>
+        </template>
         <h3>Movement</h3>
         <ul>
           <li>Movement points reset each round (Hobbits 14, everyone else 12).</li>
@@ -2090,28 +2126,47 @@ onBeforeUnmount(() => {
         <ul>
           <li>When you pick a destination, a road or river is offered if it covers at least half the trip and gets you there sooner than the wilds. On one you go 20 miles a point; crossing a river by bridge is free.</li>
           <li>Roads are for marching in the open: everyone can see you until your next turn (unless the Ring hides the Ring-bearer). If your points run out, you stop partway.</li>
-          <li><b>Trouble on the road:</b> each road or river march has a 1 in 6 chance of trouble partway, different for every leader. Press on and pay its price (3 fewer points next turn, 1 fewer die in your next battle, 1 unit but never your last, or +1 Ring's burden), or stop where you are at no cost.</li>
+          <li><b>Trouble on the road:</b> each road or river march has a 1 in 6 chance of trouble partway, different for every leader. Press on and pay its price (3 fewer points next turn, {{ risk ? '−1 on your highest die' : '1 fewer die' }} in your next battle, 1 unit but never your last, or +1 Ring's burden), or stop where you are at no cost.</li>
           <li>Mount Doom is only reached through the wilds.</li>
         </ul>
         <h3>Battle</h3>
-        <ul>
+        <ul v-if="risk">
+          <li>Move onto an enemy party or stronghold, then attack. A party standing on a stronghold must be beaten first.</li>
+          <li>The attacker rolls one die per unit, up to three. The defender rolls up to two. With no units left you still roll one.</li>
+          <li>Highest die meets highest, then second meets second. Each lower die loses a unit, and ties go to the defender.</li>
+          <li><b>Press the attack:</b> after each clash, press on or stop. The attack ends when you lose more than they do. You get one attack a turn, with one tactic.</li>
+          <li>A leader falls, or a stronghold is captured, when it loses with no units left. If both sides would fall, only the attacker does.</li>
+          <li><b>The Ring-bearer</b> can lose an army to an attack but not their life as well. Once the last unit is gone the attack ends, and only a fresh attack can kill them.</li>
+          <li><b>Bonuses</b> add to your highest die only, up to 2 either way. Extra dice are rolled too, and you keep your best.</li>
+          <li><b>Tactics:</b> <b>Assault</b>: no change. <b>Charge</b>: +1, but a clash that goes against you costs 1 more unit (never your last); parties only. <b>Flank</b>: with a teammate's party close by, roll 1 extra die. <b>Probe</b>: one clash with one die, and no loss if it fails.</li>
+          <li>Defending on volcanic ground or Mount Doom is −1.<template v-if="!replenish"> Garrisons never regrow.</template></li>
+        </ul>
+        <ul v-else>
           <li><b>Tactics:</b> before you attack, pick how. <b>Assault</b>: no change. <b>Charge</b>: +1 on every die, but a failed charge costs 1 more unit (never your last); parties only, as walls break charges. <b>Flank</b>: with a teammate's party close by, the defender rolls 1 die fewer. <b>Probe</b>: −1 on every die, but a failed probe costs nothing.</li>
           <li>Move onto an enemy party or stronghold, then attack. A party standing on a stronghold must be beaten first.</li>
           <li>Each side rolls one die per army unit. A leader with no units left, or a stronghold with no garrison, rolls one die.</li>
           <li>The higher total wins and ties go to the defender. The loser loses one unit. With none left, a leader falls or a stronghold is captured.</li>
           <li>Defending on volcanic ground or Mount Doom costs 1 from each die. Garrisons never regrow.</li>
         </ul>
+        <template v-if="replenish">
+          <h3>Winning units back</h3>
+          <ul>
+            <li><b>Regroup:</b> end your turn on a stronghold your side holds, without attacking and with no enemy in sight there. Your army wins back up to 2 units, but never more than it started with.</li>
+            <li><b>Garrisons</b> win back 1 unit every second round, up to their starting size.</li>
+            <li><b>Hold what you take:</b> when you capture a stronghold, choose how many of your units stay to defend it.</li>
+          </ul>
+        </template>
         <h3>The Ring</h3>
         <ul>
           <li>A move that ends within about {{ Math.round((game?.mapWidthMiles || 1200) * 0.025) }} miles of Mount Doom lands on the summit.</li>
-          <li>On the Ring-bearer's turn there, choose <b>Destroy the Ring</b>. Each enemy party on Mount Doom fights the Ring-bearer once first. If the Ring-bearer survives, the Ring is destroyed.</li>
+          <li>On the Ring-bearer's turn there, choose <b>Destroy the Ring</b>. Each enemy party on Mount Doom fights the Ring-bearer {{ risk ? 'one clash' : 'once' }} first. If the Ring-bearer survives, the Ring is destroyed.</li>
         </ul>
         <h3>The Ring's burden</h3>
         <ul>
           <li>The burden runs from 0 to 12 and every player can see it. It grows by 1 each round the Ring is carried.</li>
           <li><b>Put on the Ring</b> (+2, before attacking): the Ring-bearer is hidden until the round ends, even in the open.</li>
           <li><b>Rest</b> (−2): spend the whole turn on a stronghold the Free Peoples hold.</li>
-          <li>At <b>6</b> the Eye glances: the Ring-bearer is revealed. At <b>9</b> it stirs: mountains and forest no longer hide him. At <b>12</b> it finds him: he can't hide or wear the Ring, and fights at −1 on every die until he rests.</li>
+          <li>At <b>6</b> the Eye glances: the Ring-bearer is revealed. At <b>9</b> it stirs: mountains and forest no longer hide him. At <b>12</b> it finds him: he can't hide or wear the Ring, and fights at −1 on {{ risk ? 'the highest' : 'every' }} die until he rests.</li>
         </ul>
         <h3>Hero abilities</h3>
         <ul class="rules-heroes">
@@ -2144,6 +2199,9 @@ onBeforeUnmount(() => {
       <h2>{{ eyeOverlay.title }}</h2>
       <p>{{ eyeOverlay.text }}</p>
     </div>
+
+    <ClashScene v-if="clash" :key="clash.log.id" v-bind="clash" :press="isMyTurn ? game?.press : null" :busy="isSubmitting"
+      @press="pressAttack" @stop="stopAttack" @close="closeClash" @portrait-missing="side => { markPortraitMissing(clash[side].name); clash[side].image = '' }" />
 
     <div v-if="battleOverlay" class="cine-battle" :class="[`phase-${battleOverlay.phase}`, { siege: battleOverlay.scene.stronghold }]"
       role="dialog" aria-modal="false" aria-label="Battle" @click="skipBattle">
@@ -2243,6 +2301,12 @@ onBeforeUnmount(() => {
         <p class="eyebrow">WAR GAMES</p>
         <h1>Choose your campaign</h1>
         <p class="welcome-subtitle">Pick a war to host, or join one with a code.</p>
+        <nav v-if="recentGames.length" class="saved-sessions recent-games" aria-label="Continue a game">
+          <p class="eyebrow">CONTINUE A GAME</p>
+          <a v-for="item in recentGames" :key="item.href" class="saved-session-button" :href="item.href">
+            <strong>{{ item.name }}</strong><small>{{ item.campaign }} · {{ item.code }}</small>
+          </a>
+        </nav>
         <div class="campaign-list" role="list">
           <button v-for="item in CAMPAIGN_CHOICES" :key="item.id" type="button" role="listitem"
             class="campaign-choice" :class="`campaign-choice-${item.id}`" @click="chooseCampaign(item.id)">
@@ -2256,6 +2320,7 @@ onBeforeUnmount(() => {
             <span class="campaign-choice-go" aria-hidden="true">→</span>
           </button>
         </div>
+        <a class="siege-preview" href="/siege/index.html">⚔ Siegeworks · Try a stronghold battle</a>
         <div class="welcome-divider"><span>or join a game in progress</span></div>
         <form class="join-form" @submit.prevent="findGame">
           <label for="game-code">GAME CODE</label>
@@ -2302,6 +2367,7 @@ onBeforeUnmount(() => {
         <p class="muted-copy">Map, roster, and starting positions</p>
         <label class="setup-label" for="host-name">HOST NAME</label>
         <input id="host-name" v-model="hostName" maxlength="30" placeholder="Your name" />
+        <CampaignChoice v-model="revised" title="Fires of Middle-earth" detail="Race to light three beacons. Break cover for a forced march or stay hidden." />
         <label class="setup-label" for="map-scale">MAP SCALE</label>
         <div class="scale-input">
           <input id="map-scale" v-model.number="mapWidthMiles" type="number" min="300" max="3000" step="50" />
@@ -2334,7 +2400,7 @@ onBeforeUnmount(() => {
             <strong>{{ party.name }}</strong><span>{{ party.army }} · {{ party.units }}/{{ party.units }} · {{ party.start }}</span>
           </div>
         </div>
-        <p class="host-summary">{{ playerCount }} parties · {{ playerCount }} strongholds · {{ playerCount === 8 ? 8 : 6 }} army units per team</p>
+        <p class="host-summary">{{ playerCount }} parties · {{ playerCount }} strongholds · {{ hostTeamUnits }} army units per team</p>
         <button class="gold-button create-game-button" type="button" :disabled="isSubmitting || !hostName.trim() || !mapPlaces.length" @click="hostGame">
           {{ isSubmitting ? 'Creating lobby…' : 'Create lobby' }}
         </button>
@@ -2463,7 +2529,7 @@ onBeforeUnmount(() => {
         <button type="button" :disabled="isSubmitting" @click="addBot(null, 'hard')">Hard</button>
         <button v-if="aiBots" type="button" :disabled="isSubmitting" @click="addBot(null, 'ai')">AI</button>
       </div>
-      <p class="lobby-footnote">{{ seatCount }} parties · {{ teamUnits }} army units per team</p>
+      <p class="lobby-footnote">{{ seatCount }} parties · {{ teamUnits }} army units per team {{ game.rulesVersion >= 2 ? '· Fires of Middle-earth' : '' }}</p>
       <button v-if="isHost" class="gold-button start-campaign-button" type="button" :disabled="isSubmitting || !allSeatsTaken" @click="startCampaign">
         {{ isSubmitting ? 'Starting…' : '⚔　Start campaign' }}
       </button>
@@ -2523,6 +2589,15 @@ onBeforeUnmount(() => {
               <span v-for="place in visibleDetailPlaces" :key="`detail:${place.id}`" class="detail-place-label"
                 :class="{ landmark: place.tier >= 2 }"
                 :style="{ left: `${place.x}%`, top: `${place.y}%` }">{{ place.name }}</span>
+              <button v-for="site in game.beacons" :key="site.name" class="pyre" type="button" :data-marker="`beacon:${site.name}`"
+                :style="{left:site.x+'%',top:site.y+'%'}" :class="{lit:site.owner,dark:site.owner && site.owner!=='Free Peoples'}"
+                :title="site.name+' · '+(site.owner || 'Unlit beacon')" :aria-label="site.name+' · '+(site.owner || 'Unlit beacon')"
+                :disabled="!!site.owner || !canMove" @click.stop="aimBeacon(site)">
+                <svg viewBox="0 0 24 32" aria-hidden="true">
+                  <path d="M8 19h8l3 11H5zM3 16h18l-5 5H8z"/>
+                  <path class="fire" d="M12 16C2 15 8 7 8 7l2 4Q14 7 12 1Q22 11 16 15Z"/>
+                </svg>
+              </button>
               <svg v-if="mapWays.length" class="map-ways" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                 <g v-for="way in mapWays" :key="way.name" :class="`way-${way.kind}`">
                   <polyline class="way-edge" :points="svgPoints(way.points)" />
@@ -2532,7 +2607,7 @@ onBeforeUnmount(() => {
               <svg v-if="movementMode && moveWays.length" class="move-ways" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                 <g v-for="way in [...moveWays].sort((a, b) => (a.way === movementPreview?.way) - (b.way === movementPreview?.way))" :key="way.way"
                   :class="[`way-${way.way}`, { chosen: way.way === movementPreview?.way }]">
-                  <template v-if="way.way !== 'wilds' && !way.complete && way.wholePath && way.way === movementPreview?.way">
+                  <template v-if="!way.complete && way.wholePath && way.way === movementPreview?.way">
                     <polyline class="way-rest-edge" :points="svgPoints(way.wholePath)" />
                     <polyline class="way-rest" :points="svgPoints(way.wholePath)" />
                   </template>
@@ -2545,6 +2620,13 @@ onBeforeUnmount(() => {
               <svg v-if="routeLine" class="route-drag" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                 <line class="route-drag-edge" v-bind="routeLine" />
                 <line class="route-drag-line" v-bind="routeLine" />
+              </svg>
+              <svg v-if="game.stop || movementPreview?.complete === false" class="travel-trails" viewBox="0 0 100 100" preserveAspectRatio="none" style="pointer-events:none">
+                <template v-if="movementPreview?.complete === false">
+                  <circle :cx="movementPreview.x" :cy="movementPreview.y" r=".7" fill="#fc4"/>
+                  <circle :cx="movementPreview.wholePath.at(-1)[0]" :cy="movementPreview.wholePath.at(-1)[1]" r=".8" stroke="white" stroke-width=".2" fill="none"/>
+                </template>
+                <circle v-else :cx="game.stop.x" :cy="game.stop.y" r=".8" stroke="white" stroke-width=".2" fill="none"/>
               </svg>
               <svg v-if="travelTrails.length" class="travel-trails" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                 <g v-for="trail in travelTrails" :key="`trail:${trail.id}:${trail.start}`" :class="`trail-${trail.team}`" :opacity="trail.opacity">
@@ -2574,11 +2656,11 @@ onBeforeUnmount(() => {
                 </button>
                 <button v-else type="button" class="stronghold-icon" :class="ownerClass(marker.city.owner)" :data-marker="marker.key"
                   :aria-expanded="selectedMarkerId === marker.key"
-                  :aria-label="`Show ${marker.city.name} information, garrison ${marker.city.units ?? 0} of ${marker.city.initialUnits ?? 0}`"
+                  :aria-label="`Show ${marker.city.name} information, garrison ${garrison(marker.city).replace(' / ', ' of ')}`"
                   @click.stop="toggleMapMarker(marker)">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><path class="keep" d="M2 19V8h3V5h2.5v3h2V3h1v5h2V5H15v3h3v11h-6v-4a2 2 0 0 0-4 0v4z" /></svg>
                   <span v-if="marker.city.initialUnits" class="garrison-pips" aria-hidden="true">
-                    <i v-for="pip in marker.city.initialUnits" :key="pip" :class="{ lost: pip > (marker.city.units ?? 0) }"></i>
+                    <i v-for="pip in Math.min(8, Math.max(marker.city.initialUnits, marker.city.units ?? 0))" :key="pip" :class="{ lost: pip > (marker.city.units ?? 0) }"></i>
                   </span>
                 </button>
                 <div v-if="selectedMarkerId === marker.key" class="map-marker-info">
@@ -2586,7 +2668,7 @@ onBeforeUnmount(() => {
                     <strong>{{ marker.party.name }}</strong>
                     <span>{{ marker.party.army }} · {{ marker.party.units === null ? 'Hidden' : `${marker.party.units}/${marker.party.initialUnits}` }} units</span>
                     <button v-if="canAttackMarker(marker)" type="button" class="marker-battle-button" @click.stop="attack(marker.party.id)">
-                      Resolve battle
+                      {{ risk ? `Attack · ${attackChance({ id: marker.party.id, kind: 'party' })}` : 'Resolve battle' }}
                     </button>
                   </template>
                   <template v-else-if="marker.kind === 'ring-site'">
@@ -2598,7 +2680,7 @@ onBeforeUnmount(() => {
                     <span>Controlled by {{ marker.city.owner }}</span>
                     <span>Garrison {{ garrison(marker.city) }}</span>
                     <button v-if="canAttackMarker(marker)" type="button" class="marker-battle-button" @click.stop="attack(marker.city.id)">
-                      Attack stronghold
+                      {{ risk ? `Attack · ${attackChance({ id: marker.city.id, kind: 'city' })}` : 'Attack stronghold' }}
                     </button>
                   </template>
                 </div>
@@ -2662,12 +2744,15 @@ onBeforeUnmount(() => {
                 <b>{{ way.name }}</b><span>{{ wayNote(way) }}</span>
               </button>
             </div>
+            <BeaconOrders v-if="game.beacons?.length && isMyTurn && !ownTrouble && !ownParty.attacked && !movementMode"
+              :game="game" :party="ownParty" :can-move="canMove" :busy="isSubmitting" @order="issueOrder" @target="aimBeacon" />
+            <PressCard v-if="pressing" :press="pressing" :busy="isSubmitting" standalone @press="pressAttack" @stop="stopAttack" />
+            <HoldCard v-if="holding" :hold="holding" :busy="isSubmitting" @leave="leaveGarrison" />
             <TroubleCard v-if="ownTrouble" :trouble="ownTrouble" :busy="isSubmitting" @answer="answerTrouble" />
             <div v-else-if="isMyTurn && !game.winner" class="dock-actions">
               <template v-if="movementMode">
                 <button class="gold-button" type="button"
-                  :disabled="!movementPreview || movementPreview.remaining < -0.0001 || isSubmitting" @click="confirmMove">
-                  {{ movementPreview
+                  :disabled="!movementPreview || movementPreview.remaining < -0.0001 || isSubmitting" @click="confirmMove">{{ movementPreview?.complete === false ? 'March partway' : movementPreview
                     ? `Confirm · ${movementPreview.miles.toFixed(0)} mi · ${movementPreview.movementPoints.toFixed(1)} pts`
                     : movementPreviewLoading ? 'Calculating…' : 'Drag or tap where to go' }}
                 </button>
@@ -2675,9 +2760,9 @@ onBeforeUnmount(() => {
               </template>
               <template v-else>
                 <button v-if="canMove" class="gold-button" type="button" :disabled="isSubmitting" @click="startMove">➜ Move</button>
-                <template v-if="!ownParty.attacked">
+                <template v-if="!ownParty.attacked && !game.forced">
                   <button v-for="target in contactTargets" :key="target.id" class="action-button dock-attack" type="button"
-                    :disabled="isSubmitting" @click="attack(target.id)">⚔ {{ target.name }}</button>
+                    :disabled="isSubmitting" @click="attack(target.id)">⚔ {{ target.name }}<small v-if="risk"> · {{ attackChance(target) }}</small></button>
                 </template>
                 <button v-if="canDestroyRing" class="action-button danger-button" type="button"
                   :disabled="isSubmitting" @click="destroyRing">Destroy the Ring</button>
@@ -2687,7 +2772,7 @@ onBeforeUnmount(() => {
                   :disabled="isSubmitting" @click="wearRing">💍 Ring +{{ ringCost }}</button>
                 <button v-if="canRest" class="action-button" type="button"
                   :disabled="isSubmitting" @click="restRing">Rest −2</button>
-                <button class="action-button" type="button" :disabled="isSubmitting" @click="endTurn">End turn</button>
+                <button class="action-button" type="button" :disabled="isSubmitting" @click="endTurn">{{ endTurnLabel }}</button>
               </template>
             </div>
           </div>
@@ -2737,10 +2822,12 @@ onBeforeUnmount(() => {
             <p class="eyebrow">{{ ownParty.team }}</p>
             <h1>{{ ownParty.name }}</h1>
             <p class="active-party-label">{{ ownParty.army }} · {{ ownParty.units }}/{{ ownParty.initialUnits }} units</p>
+            <BeaconOrders v-if="game.beacons?.length && isMyTurn && !ownTrouble && !ownParty.attacked && !movementMode"
+              :game="game" :party="ownParty" :can-move="canMove" :busy="isSubmitting" @order="issueOrder" @target="aimBeacon" />
             <dl class="character-stats">
               <div><dt>POSITION</dt><dd>{{ positionLabel }}</dd></div>
               <div><dt>MOVEMENT</dt><dd>{{ ownParty.movementRemaining.toFixed(1) }} / {{ ownParty.movementMax }} points</dd></div>
-              <div><dt>ATTACK</dt><dd>{{ attackDice(ownParty) }} {{ attackDice(ownParty) === 1 ? 'die' : 'dice' }}{{ ownParty.attackBoost ? ` (+${ownParty.attackBoost} each)` : '' }}</dd></div>
+              <div><dt>ATTACK</dt><dd>{{ attackDice(ownParty) }} {{ attackDice(ownParty) === 1 ? 'die' : 'dice' }}{{ ownParty.attackBoost ? ` (+${ownParty.attackBoost} ${risk ? 'on the highest' : 'each'})` : '' }}</dd></div>
               <div><dt>DEFENSE</dt><dd>{{ defenseDice(ownParty) }} {{ defenseDice(ownParty) === 1 ? 'die' : 'dice' }}</dd></div>
               <div v-if="['frodo', 'sauron'].includes(ownParty.id)"><dt>RING</dt><dd>{{ game.ringHolder === 'frodo' ? `With ${ringBearerName}` : game.ringHolder === 'destroyed' ? 'Destroyed' : 'Captured by Sauron' }}</dd></div>
             </dl>
@@ -2766,7 +2853,7 @@ onBeforeUnmount(() => {
               <p class="ring-panel-hint">
                 <template v-if="atMountDoom">
                   {{ isMyTurn
-                    ? `${ownParty.name} can destroy the Ring now. Each opponent on Mount Doom first fights ${ownParty.name} once.`
+                    ? `${ownParty.name} can destroy the Ring now. Each opponent on Mount Doom first fights ${ownParty.name} ${risk ? 'one clash' : 'once'}.`
                     : `The Ring action is available on ${ownParty.name}’s turn.` }}
                 </template>
                 <template v-else>
@@ -2777,6 +2864,8 @@ onBeforeUnmount(() => {
               <button class="action-button danger-button" type="button"
                 :disabled="isSubmitting || !canDestroyRing" @click="destroyRing">🔥　Destroy the Ring</button>
             </section>
+            <PressCard v-if="pressing" :press="pressing" :busy="isSubmitting" standalone @press="pressAttack" @stop="stopAttack" />
+            <HoldCard v-if="holding" :hold="holding" :busy="isSubmitting" @leave="leaveGarrison" />
             <TroubleCard v-if="ownTrouble" :trouble="ownTrouble" :busy="isSubmitting" @answer="answerTrouble" />
             <div v-else-if="isMyTurn" class="character-actions">
               <div v-if="movementMode && moveWays.length > 1" class="way-picker" role="group" aria-label="How to travel">
@@ -2788,8 +2877,7 @@ onBeforeUnmount(() => {
               <button v-if="!movementMode" class="gold-button" type="button" :disabled="!canMove || isSubmitting" @click="startMove">➜　Move</button>
               <template v-else>
                 <button class="gold-button" type="button"
-                  :disabled="!movementPreview || movementPreview.remaining < -0.0001 || isSubmitting" @click="confirmMove">
-                  {{ movementPreview ? `✓　Confirm move · ${movementPreview.movementPoints.toFixed(1)} pts`
+                  :disabled="!movementPreview || movementPreview.remaining < -0.0001 || isSubmitting" @click="confirmMove">{{ movementPreview?.complete === false ? 'March partway' : movementPreview ? `✓　Confirm move · ${movementPreview.movementPoints.toFixed(1)} pts`
                     : movementPreviewLoading ? 'Calculating…' : 'Drag your icon or click the map' }}
                 </button>
                 <button class="action-button" type="button" @click="cancelMove">Cancel move</button>
@@ -2809,23 +2897,28 @@ onBeforeUnmount(() => {
               <p v-else-if="movementPreviewLoading" class="move-preview-loading">Calculating terrain costs…</p>
               <section v-if="contactTargets.length" class="battle-panel" aria-label="Battle actions">
                 <p class="attack-title">BATTLE · DIRECT CONTACT</p>
-                <p class="battle-explainer">
+                <p v-if="risk" class="battle-explainer">
+                  You roll up to three dice, one per unit, and they roll up to two. Highest meets highest: each lower die loses a unit,
+                  and ties go to the defender. Press on until a clash goes against you. One attack per turn.
+                </p>
+                <p v-else class="battle-explainer">
                   Each side rolls one die per unit; a leader alone, or a stronghold with no garrison, rolls one.
                   The higher total wins and ties go to the defender. The loser loses one unit; with none left, the leader falls
                   or the stronghold is captured. One attack per turn. Pick a tactic first.
                 </p>
-                <TacticPicker v-model="tactic" :against-walls="contactTargets.every(target => target.kind === 'city')" :ally-near="allyNear" />
+                <TacticPicker v-if="!pressing" v-model="tactic" :risk="risk" :against-walls="contactTargets.every(target => target.kind === 'city')" :ally-near="allyNear" />
                 <button v-for="target in contactTargets" :key="target.id" class="battle-button" type="button"
-                  :disabled="ownParty.attacked || isSubmitting" @click="attack(target.id)">
-                  <strong>⚔ {{ targetTactic(target) !== 'assault' ? `${tactics[targetTactic(target)]}: ` : '' }}{{ target.kind === 'city' ? 'Attack stronghold' : 'Resolve battle' }}</strong>
-                  <span>{{ target.label }} · your {{ attackDice(ownParty) }} vs {{ target.defenseDice ?? '?' }} {{ target.defenseDice === 1 ? 'die' : 'dice' }}</span>
+                  :disabled="ownParty.attacked || game.forced || isSubmitting" @click="attack(target.id)">
+                  <strong>⚔ {{ targetTactic(target) !== 'assault' ? `${tactics[targetTactic(target)]}: ` : '' }}{{ risk ? `Attack ${target.name}` : target.kind === 'city' ? 'Attack stronghold' : 'Resolve battle' }}</strong>
+                  <span>{{ attackDetail(target) }}</span>
                 </button>
               </section>
-              <p v-else class="battle-hint">To battle, move onto an enemy party or stronghold. Then resolve the attack here.</p>
-              <button class="action-button" type="button" :disabled="isSubmitting" @click="endTurn">Ⅱ　End turn</button>
+              <p v-else-if="!holding" class="battle-hint">To battle, move onto an enemy party or stronghold. Then resolve the attack here.</p>
+              <p v-if="game.regroup" class="battle-hint">Your army can regroup: end your turn here without attacking.</p>
+              <button class="action-button" type="button" :disabled="isSubmitting" @click="endTurn">Ⅱ　{{ endTurnLabel }}</button>
             </div>
             <p v-else class="turn-notice">{{ ownParty.alive ? `Waiting for ${activeParty?.name || game.activeTeam}'s turn.` : 'This character has been defeated.' }}</p>
-            <p v-if="ownParty.id === 'frodo'" class="ring-warning">If {{ ownParty.name }} falls in battle, Sauron captures the Ring. The Hobbits take losses first.</p>
+            <p v-if="ownParty.id === 'frodo'" class="ring-warning">If {{ ownParty.name }} falls in battle, Sauron captures the Ring. The Hobbits take losses first{{ risk ? ', and the attack that takes the last of them can’t also kill ' + ownParty.name : '' }}.</p>
           </template>
         </aside>
       </section>
@@ -2903,6 +2996,9 @@ onBeforeUnmount(() => {
 .saved-sessions { display: grid; gap: 7px; margin-top: 20px; text-align: left; }
 .saved-sessions>.eyebrow { margin: 0 0 2px; color: #d6b66f; }
 .saved-session-button { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 42px; padding: 8px 11px; border: 1px solid #405954; border-radius: 6px; background: #17292c; color: #e2e8de; text-align: left; cursor: pointer; }
+.recent-games { margin: 0 0 20px; }
+.recent-games .saved-session-button { text-decoration: none; }
+.recent-games small { font-size: 12px; }
 .saved-session-button:disabled { opacity: .55; cursor: wait; }
 .saved-session-button small { color: #aab8ad; font-size: 9px; }
 .saved-session-row { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
@@ -3150,8 +3246,6 @@ onBeforeUnmount(() => {
 .representative-picker { margin: 4px 0 14px; }
 .representative-picker div { display: flex; flex-wrap: wrap; gap: 6px; }
 .representative-picker button { min-width: 78px; }
-.sound-toggle { width: 26px; height: 26px; display: inline-grid; place-items: center; padding: 0; border: 1px solid #3f5458; border-radius: 50%; background: transparent; font-size: 12px; line-height: 1; cursor: pointer; }
-.sound-toggle[aria-pressed="false"] { opacity: .6; }
 .tv-toggle[aria-pressed="true"] { border-color: var(--gold); color: var(--gold); }
 /* "While you were away" */
 .away-recap { position: absolute; top: 12px; left: 50%; z-index: 9; width: min(360px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow-y: auto; padding: 12px 14px 14px; border: 1px solid #5d6b55; border-radius: 10px; background: #142228f2; color: #d6ddd6; font-size: 12px; line-height: 1.45; text-align: left; box-shadow: 0 10px 30px #0008; transform: translateX(-50%); cursor: default; }
@@ -3179,13 +3273,6 @@ onBeforeUnmount(() => {
 .tv-mode .battle-card-dice { max-width: 240px; gap: 8px; }
 .tv-mode .battle-card-total { font-size: 22px; }
 .tv-mode .battle-card-result { font-size: 19px; }
-/* Music: just a small icon in the header, on the main (wide) screen only. */
-.music-toggle { width: 26px; height: 26px; display: inline-grid; place-items: center; padding: 0; border: 1px solid #3f5458; border-radius: 50%; background: transparent; color: #9ba6a0; font-size: 13px; line-height: 1; cursor: pointer; }
-.music-toggle:hover { color: var(--gold); }
-.music-toggle.playing { border-color: var(--gold); color: var(--gold); }
-@media (max-width: 760px) {
-  .music-toggle { display: none !important; }
-}
 .character-layout { grid-template-columns: minmax(0,1fr) 300px; }
 .character-sidebar { overflow-y: auto; padding: 16px 15px; border-left: 1px solid #304145; background: #132127; }
 .back-link { margin: 0 0 17px; padding: 5px 0; border: 0; background: transparent; color: #d6b66f; font: 600 11px 'DM Sans',sans-serif; cursor: pointer; }
@@ -3267,13 +3354,12 @@ onBeforeUnmount(() => {
 .game-view-switcher { border-color: var(--cine-line); background: #0a090c; }
 .game-view-switcher button { color: var(--cine-muted); }
 .game-view-switcher button.selected { background: linear-gradient(#2a2216, #1b160f); color: var(--cine-gold-hi); box-shadow: inset 0 0 0 1px var(--cine-line-strong); }
-.rules-toggle, .sound-toggle, .music-toggle {
+.rules-toggle {
   border-color: var(--cine-line-strong);
   background: rgba(217,178,106,.04);
   color: #e1d3b0;
 }
-.rules-toggle:hover, .rules-toggle[aria-expanded="true"], .tv-toggle[aria-pressed="true"],
-.music-toggle:hover, .music-toggle.playing, .sound-toggle:hover {
+.rules-toggle:hover, .rules-toggle[aria-expanded="true"], .tv-toggle[aria-pressed="true"] {
   border-color: var(--cine-gold);
   color: var(--cine-gold-hi);
   box-shadow: 0 0 12px var(--cine-glow);
@@ -3389,6 +3475,8 @@ onBeforeUnmount(() => {
 
 /* ---------- Campaign chooser ---------- */
 .welcome-card.chooser-card { width: min(100%, 680px); }
+.siege-preview {display:block;margin:12px 0 0;padding:10px;border:1px solid #ac895666;border-radius:6px;color:var(--cine-gold-hi);font:16px Georgia,serif;text-align:center;text-decoration:none;background:#211c18}
+.siege-preview:hover,.siege-preview:focus-visible {border-color:var(--cine-gold-hi)}
 .campaign-list { display: grid; gap: 12px; margin-top: 6px; }
 .campaign-choice {
   position: relative; display: grid; grid-template-columns: 112px 1fr auto; align-items: stretch; gap: 0;
@@ -3556,6 +3644,7 @@ onBeforeUnmount(() => {
 .battle-panel .attack-title, .attack-title { color: #ffc08f; font-family: var(--cine-title); letter-spacing: 2px; }
 .battle-explainer, .battle-hint { color: var(--cine-muted); }
 .battle-hint { border-color: var(--cine-line); background: rgba(10,9,12,.7); }
+.character-sidebar .hold-card, .character-sidebar .press-card { margin-bottom: 10px; }
 .battle-button { border-color: #b6502f; background: linear-gradient(180deg, #4a1c12, #2a0f0a); color: #ffe1d2; }
 .battle-button:hover:not(:disabled) { border-color: var(--cine-ember); box-shadow: 0 0 18px var(--cine-ember-glow); }
 .battle-button strong { font-family: var(--cine-title); letter-spacing: 1px; }
@@ -3892,8 +3981,9 @@ onBeforeUnmount(() => {
   .garrison-pips { gap: 1px; }
   .garrison-pips i { width: 3px; height: 3px; }
   .ring-site-icon { width: 16px; height: 16px; border-width: 1.5px; font-size: 12px; box-shadow: 0 0 0 2px #8c492f77; }
-  .map-zoom-controls { top: 8px; right: 8px; grid-template-columns: 32px; gap: 4px; padding: 4px; }
+  .map-zoom-controls { top: 8px; right: 8px; grid-template-columns: minmax(32px, auto); gap: 4px; padding: 4px; }
   .map-zoom-controls button { min-height: 32px; font-size: 16px; }
+  .map-zoom-controls .map-follow { padding: 0 5px; letter-spacing: 0; }
   .map-zoom-controls span, .map-zoom-controls button[aria-label="Reset map view"] { display: none; }
   .map-instruction { top: 8px; padding: 6px 10px; font-size: 10px; }
   .mobile-dock { position: relative; z-index: 31; display: grid; gap: 6px; flex: none; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid #314247; background: #111e23; }
@@ -3989,5 +4079,14 @@ onBeforeUnmount(() => {
   .player-bottom-nav button.selected { color: var(--cine-gold-hi); box-shadow: inset 0 2px var(--cine-gold); }
   .play-map-stage::after { box-shadow: inset 0 0 60px 14px rgba(4,3,5,.7); }
   .welcome-card h1 { letter-spacing: 2px; }
+}
+.pyre {position:absolute;z-index:4;transform:translate(-50%,-85%);width:32px;height:38px;cursor:pointer;border:none;padding:4px;background:none;color:#ffbd57;filter:drop-shadow(0 1px 2px black)}
+.pyre svg {display:block;width:100%;height:100%;fill:#311c12;stroke:currentColor;stroke-width:1.5}
+.pyre .fire {fill:currentColor;stroke:#ffefb4;transform-origin:50% 62%;filter:drop-shadow(0 0 4px currentColor)}
+.pyre.lit {pointer-events:none;color:#a6ffda}
+.pyre.dark {color:#ff5d38}
+@media(prefers-reduced-motion:no-preference){
+  .pyre:not(.lit) .fire {animation:flare 1.2s ease-in-out alternate infinite}
+  @keyframes flare {from {transform:scale(.85) rotate(-7deg)} to {transform:scale(1.12) rotate(6deg)}}
 }
 </style>

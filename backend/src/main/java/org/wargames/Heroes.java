@@ -11,7 +11,12 @@ import org.wargames.GameSessionController.Party;
 final class Heroes {
     private Heroes() {}
 
-    record Ability(String key, String title, String text, boolean active) {}
+    /** {@code riskText} is the text in games with Risk-style battles, where bonuses go on the highest die. */
+    record Ability(String key, String title, String text, String riskText, boolean active) {
+        String text(boolean riskBattles) {
+            return riskBattles ? riskText : text;
+        }
+    }
 
     static final String STING = "sting";
     static final String FAITHFUL = "faithful";
@@ -39,23 +44,32 @@ final class Heroes {
         add("Sam", FAITHFUL, "Faithful", "Putting on the Ring adds 1 to the Ring's burden instead of 2.", false);
         add("Merry", RALLY, "Horn-call of Buckland", "Once per game: win back 1 lost unit.", true);
         add("Pippin", CITADEL, "Guard of the Citadel", "Defends at +2 on every die on a Free Peoples stronghold.", false);
-        add("Théoden", CHARGE, "Forth Eorlingas!", "Once per game: your next attack this turn gets +2 on every die.", true);
+        add("Théoden", CHARGE, "Forth Eorlingas!", "Once per game: your next attack this turn gets +2 on every die.",
+            "Once per game: +2 on the highest die for your whole next attack this turn.", true);
         add("Éowyn", NAZGUL_BANE, "No living man", "Attacks the Nazgûl (Khamûl and the Witch-king) at +2 on every die.", false);
         add("Éomer", RIDERS, "Riders of the Mark", "Attacks at +1 on every die after moving that turn.", false);
-        add("Aragorn", DEAD, "Army of the Dead", "Once per game: your next attack this turn rolls 3 extra dice.", true);
-        add("Gandalf", PASS, "You shall not pass", "The first battle Gandalf loses costs him nothing.", false);
+        add("Aragorn", DEAD, "Army of the Dead", "Once per game: your next attack this turn rolls 3 extra dice.",
+            "Once per game: 3 extra dice for your whole next attack this turn. Keep the best three.", true);
+        add("Gandalf", PASS, "You shall not pass", "The first battle Gandalf loses costs him nothing.",
+            "The first clash that goes against Gandalf costs him nothing.", false);
         add("Gimli", AXE, "Axe of Durin", "Attacks strongholds at +1 on every die.", false);
         add("Galadriel", MIRROR, "The Mirror", "Once per game: reveal every hidden enemy where it stands.", true);
         add("Legolas", BOW, "Elven bow", "Attacks at +1 on every die.", false);
         add("Arwen", FORD, "Flight to the Ford", "+4 movement points every round.", false);
         add("Khamûl", HUNT, "Hunter of the Ring", "Attacks the Ring-bearer at +2 on every die.", false);
-        add("Saruman", VOICE, "The Voice of Saruman", "Once per game: in your next attack this turn, the defender rolls 2 fewer dice (never fewer than 1).", true);
+        add("Saruman", VOICE, "The Voice of Saruman", "Once per game: in your next attack this turn, the defender rolls 2 fewer dice (never fewer than 1).",
+            "Once per game: defenders get −2 on their highest die for your whole next attack this turn.", true);
         add("Sauron", EYE, "The Lidless Eye", "Once per game: reveal the Ring-bearer and add 1 to the Ring's burden.", true);
-        add("Witch-king", TERROR, "Terror of the Nazgûl", "Parties that fight him roll at −1 on every die.", false);
+        add("Witch-king", TERROR, "Terror of the Nazgûl", "Parties that fight him roll at −1 on every die.",
+            "Parties that fight him get −1 on their highest die.", false);
     }
 
     private static void add(String leader, String key, String title, String text, boolean active) {
-        BY_LEADER.put(leader, new Ability(key, title, text, active));
+        add(leader, key, title, text, text.replace("on every die", "on the highest die"), active);
+    }
+
+    private static void add(String leader, String key, String title, String text, String riskText, boolean active) {
+        BY_LEADER.put(leader, new Ability(key, title, text, riskText, active));
     }
 
     static Ability of(Party party) {

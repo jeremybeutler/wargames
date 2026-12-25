@@ -16,7 +16,7 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 public class PageCacheHeaders implements WebMvcConfigurer {
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
-        registry.addResourceHandler("/index.html")
+        registry.addResourceHandler("/index.html", "/sw.js", "/manifest.webmanifest")
             .addResourceLocations("classpath:/static/")
             .setCacheControl(CacheControl.noStore());
     }

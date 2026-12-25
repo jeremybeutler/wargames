@@ -141,6 +141,10 @@ final class Chronicle {
                 return pick(random,
                     fact.a + " attacked " + fact.b + " " + place + " but was thrown back.",
                     fact.b + " held firm " + place + ", and " + fact.a + "'s assault broke against them.");
+            case "battle-even":
+                return pick(random,
+                    fact.a + " and " + fact.b + " fought " + place + ", and neither gave way.",
+                    "Blood was spilled on both sides " + place + " as " + fact.a + " and " + fact.b + " met.");
             case "battle-perished":
                 return fact.a + " hurled the last of their strength at " + fact.b + " " + place + ", and perished.";
             case "siege-held":
@@ -218,12 +222,13 @@ final class Chronicle {
     static String plain(Fact fact) {
         String place = where(fact);
         return switch (fact.kind) {
-            case "battle-won" -> fact.a + " attacked " + fact.b + " " + place + " and won; " + fact.b + " lost a unit.";
+            case "battle-won" -> fact.a + " attacked " + fact.b + " " + place + " and won; " + toll(fact, fact.b + " lost a unit") + ".";
+            case "battle-even" -> fact.a + " attacked " + fact.b + " " + place + "; neither side won. " + toll(fact, "") + ".";
             case "battle-slew" -> fact.a + " attacked " + fact.b + " " + place + "; " + fact.b + " was killed.";
-            case "battle-repelled" -> fact.a + " attacked " + fact.b + " " + place + " and was beaten back, losing a unit.";
+            case "battle-repelled" -> fact.a + " attacked " + fact.b + " " + place + " and was beaten back; " + toll(fact, fact.a + " lost a unit") + ".";
             case "battle-perished" -> fact.a + " attacked " + fact.b + " " + place + " and was killed.";
-            case "siege-held" -> fact.a + " besieged the stronghold " + fact.b + "; the walls held.";
-            case "siege-damaged" -> fact.a + " besieged the stronghold " + fact.b + "; its garrison lost a unit.";
+            case "siege-held" -> fact.a + " besieged the stronghold " + fact.b + "; the walls held" + (fact.detail == null || fact.detail.isEmpty() ? "" : "; " + fact.detail) + ".";
+            case "siege-damaged" -> fact.a + " besieged the stronghold " + fact.b + "; " + toll(fact, "its garrison lost a unit") + ".";
             case "siege-captured" -> fact.a + " captured the stronghold " + fact.b + ".";
             case "ring-worn" -> fact.a + " put on the One Ring to hide.";
             case "ring-rest" -> fact.a + " rested and the Ring's burden eased.";
@@ -235,6 +240,11 @@ final class Chronicle {
             case "ring-seized" -> "The Ring-bearer fell and Sauron's Forces seized the Ring.";
             default -> fact.kind + ": " + fact.a;
         };
+    }
+
+    /** Risk-style attacks record what they cost; in older games a battle always cost one unit. */
+    private static String toll(Fact fact, String before) {
+        return fact.detail == null ? before : fact.detail.isEmpty() ? "nobody was lost" : fact.detail;
     }
 
     private static String pick(Random random, String... options) {

@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Random;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.wargames.ThronesGame.RuleException;
 import org.wargames.ThronesState.Castle;
+import org.wargames.ThronesState.Coalition;
 import org.wargames.ThronesState.House;
 import org.wargames.ThronesState.Room;
 
@@ -44,6 +46,264 @@ class ThronesGameTest {
         room.turnOrderIds.sort((a, b) -> order(a) - order(b));
         room.turnIndex = 0;
         return room;
+    }
+
+    private void give(Room room, int count, String owner) {
+        room.castles.stream().filter(c -> c.great && c.owner.equals(ThronesRules.NEUTRAL)).limit(count)
+            .forEach(c -> c.owner = owner);
+    }
+
+    private Room modern() {
+        Room room = room();
+        room.rulesVersion = 2;
+        room.castles.forEach(c -> c.owner = ThronesRules.NEUTRAL);
+        return room;
+    }
+
+    @Test void linkedRoutesUseThePaintedBoardAndOnlyPublicInformation() {
+        Room r = modern();
+        House a = house(r,"stark");
+        assertNull(game.routes.board(game,r,a));
+        r.rulesVersion = 3;
+        var board = game.routes.board(game,r,a);
+        assertEquals("Winterfell",board.here());
+        assertTrue(game.routes.board(game,r,null).options().isEmpty());
+        for (var p : map.places()) {
+            if (!p.name().equals(board.here())) assertNotNull(game.routes.next(game,r,a,p.x(),p.y()),p.name());
+        }
+        var enemy = house(r,"lannister");
+        placeAt(enemy,"The Dreadfort");
+        enemy.hidden = true;
+        assertEquals(board,game.routes.board(game,r,a));
+        var controller = new ThronesGameController(null,new com.fasterxml.jackson.databind.ObjectMapper(),map,new BotScheduler(),
+            org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class),null);
+        var view = controller.view(r,a.id);
+        var rival = view.houses().stream().filter(h -> h.id().equals(enemy.id)).findFirst().orElseThrow();
+        assertNull(rival.x());
+        assertNull(rival.attacksLeft());
+        assertNull(rival.movementRemaining());
+        assertEquals(board,view.board());
+        assertThrows(RuleException.class,() -> game.move(r,a,2,3,"road"));
+        Castle far = castle(r,"Oldtown");
+        assertThrows(RuleException.class,() -> game.move(r,a,far.x,far.y));
+        Castle near = castle(r,"White Harbor");
+        game.move(r,a,near.x,near.y,"river");
+        assertEquals("White Harbor",game.routes.board(game,r,a).here());
+        assertTrue(a.moved);
+        assertThrows(RuleException.class,() -> game.move(r,a,near.x,near.y));
+    }
+
+    @Test void winterAndBotsRespectTheLinkedMap() {
+        Room r = modern();
+        r.rulesVersion = 3;
+        House a = house(r,"stark");
+        var exits = game.routes.legal(game,r,a);
+        Castle goal = castle(r,"Oldtown");
+        ThronesBot.marchTowards(game,map,r,a,new Random(1),goal.x,goal.y);
+        assertTrue(a.moved);
+        assertTrue(exits.containsKey(game.routes.at(a.x,a.y).name()));
+        r.round = r.winterRound;
+        for (String id : DEAD_ARMIES) house(r,id).units = 8;
+        game.startRound(r);
+        for (String id : DEAD_ARMIES) {
+            House h = house(r,id);
+            assertTrue(h.units <= 8);
+            assertFalse(game.routes.legal(game,r,h).containsValue("sail"));
+        }
+    }
+
+    /** A linked game at the end of the council's round, with only these great seats held. */
+    private Room council(int stark, int lannister) {
+        Room r = modern();
+        r.rulesVersion = 3;
+        r.round = ThronesGame.COUNCIL_ROUND;
+        give(r,stark,"stark");
+        give(r,lannister,"lannister");
+        return r;
+    }
+
+    @Test void newlyHostedClassicKeepsTheRoadsWithoutACouncil() {
+        Room r = council(2,1);
+        r.rulesVersion = WesterosRoutes.CLASSIC;
+        var board = game.routes.board(game,r,house(r,"stark"));
+        assertEquals(0,board.councilRound());
+        assertTrue(board.options().stream().anyMatch(o -> o.name().equals("White Harbor")));
+        game.endRound(r);
+        assertTrue(r.winners.isEmpty());
+        r.round++;
+        game.endRound(r);
+        assertTrue(r.winners.isEmpty());
+    }
+
+    @Test void parallelRoomsShareSnowWithoutModifyingOneAnothersTerrain() {
+        Room r = modern();
+        java.util.stream.IntStream.range(0,128).parallel().forEach(i -> {
+            Room other = new Room();
+            other.snowLine = 16 + i % 20;
+            assertTrue(game.terrain(other).size() > map.terrain().size());
+        });
+        assertEquals(map.terrain().size(),game.terrain(r).size());
+    }
+
+    @Test void theGreatCouncilCrownsWhoeverIsClosest() {
+        Room early = council(2,1);
+        early.round -= 1;
+        game.endRound(early);
+        assertTrue(early.winners.isEmpty());
+
+        Room classic = council(2,1);
+        classic.rulesVersion = 2;
+        game.endRound(classic);
+        assertTrue(classic.winners.isEmpty());
+
+        Room r = council(2,1);
+        game.endRound(r);
+        assertEquals(List.of("stark"),r.winners);
+        assertTrue(r.winnerText.contains("Great Council"));
+
+        // Level on seats: the house with more castles, whatever the turn order.
+        Room level = council(2,2);
+        level.castles.stream().filter(c -> !c.great).findFirst().orElseThrow().owner = "lannister";
+        game.endRound(level);
+        assertEquals(List.of("lannister"),level.winners);
+    }
+
+    @Test void theCouncilWeighsAlliesOathbreakersAndTheDead() {
+        // Two allies with 3 seats need 3 more; a lone house with 2 needs only 2.
+        Room allied = council(2,2);
+        give(allied,1,"targaryen");
+        Coalition pair = new Coalition();
+        pair.members = new ArrayList<>(List.of("stark","targaryen"));
+        allied.coalitions.add(pair);
+        game.endRound(allied);
+        assertEquals(List.of("lannister"),allied.winners);
+
+        Room broken = council(3,1);
+        house(broken,"stark").oathbreakerUntil = broken.round;
+        game.endRound(broken);
+        assertEquals(List.of("lannister"),broken.winners);
+
+        Room winter = council(2,1);
+        give(winter,3,"dead");
+        game.endRound(winter);
+        assertEquals(DEAD_ARMIES.stream().sorted().toList(),winter.winners.stream().sorted().toList());
+    }
+
+    @Test void siegeOpeningCanBeBoughtOnlyOnce() {
+        Room r = modern();
+        r.rulesVersion = 3;
+        House a = house(r,"stark");
+        a.gold = 2;
+        Castle c = castle(r,"Winterfell");
+        c.units = 1;
+        game.d6 = () -> 6;
+        assertThrows(RuleException.class,() -> game.press(r,a));
+        game.attack(r,a,c.id);
+        assertEquals(c.id,a.breach);
+        game.press(r,a);
+        assertEquals(0,a.gold);
+        assertEquals(a.id,c.owner);
+        a.gold = 3;
+        assertThrows(RuleException.class,() -> game.press(r,a));
+    }
+
+    @Test void timeoutCompletesInterruptedMarchOnce() throws Exception {
+        Room r = modern();
+        House a = house(r,"stark");
+        a.moved = true;
+        a.trouble = new Travel.Trouble();
+        a.trouble.name = "Kingsroad";
+        r.clock.minutes = 1;
+        r.clock.sync(r.round,a.id,System.currentTimeMillis()-61000);
+        long due = r.clock.deadline;
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var repo = org.mockito.Mockito.mock(org.wargames.repository.GameSessionRepository.class);
+        var saved = new org.wargames.model.GameSession(r.code, mapper.writeValueAsString(r), "iron-throne");
+        org.mockito.Mockito.when(repo.findById(r.code)).thenReturn(java.util.Optional.of(saved));
+        org.mockito.Mockito.when(repo.save(org.mockito.ArgumentMatchers.any(org.wargames.model.GameSession.class)))
+            .thenAnswer(invocation -> {
+                org.wargames.model.GameSession next = invocation.getArgument(0);
+                saved.setState(next.getState());
+                return saved;
+            });
+        var controller = new ThronesGameController(repo,mapper,map,new BotScheduler(),
+            org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class),null);
+        controller.timeout(r.code,r.round,a.id,due);
+        Room after = mapper.readValue(saved.getState(),Room.class);
+        assertNull(house(after,a.id).trouble);
+        assertNotEquals(a.id,after.clock.active);
+        assertEquals(1,after.clock.misses.get(a.id));
+        String snapshot = saved.getState();
+        controller.timeout(r.code,r.round,a.id,due);
+        assertEquals(snapshot,saved.getState());
+    }
+
+    @Test void seatsAndTies() {
+        Room r = modern();
+        give(r,3,"stark");
+        game.endRound(r);
+        assertTrue(r.winners.isEmpty());
+        give(r,1,"stark");
+        game.checkLastStanding(r);
+        assertTrue(r.winners.isEmpty());
+        give(r,4,"lannister");
+        game.endRound(r);
+        assertTrue(r.winners.isEmpty());
+        give(r,1,"stark");
+        game.endRound(r);
+        assertEquals(List.of("stark"),r.winners);
+    }
+
+    @Test void coalitionRulesAndCall() {
+        Room r = modern();
+        House a = house(r,"stark"), b = house(r,"lannister");
+        assertThrows(RuleException.class, () -> game.invite(r,a,b.id,false));
+        r.round = 2;
+        game.invite(r,a,b.id,false);
+        game.respond(r,b,a.id,true);
+        assertThrows(RuleException.class, () -> game.invite(r,a,"targaryen",false));
+        give(r,4,a.id);
+        assertEquals(1,game.call(r,b.id));
+        give(r,1,b.id);
+        game.endRound(r);
+        assertTrue(r.winners.isEmpty());
+        give(r,1,b.id);
+        game.endRound(r);
+        assertEquals(2,r.winners.size());
+    }
+
+    @Test void recheckAndTruce() {
+        Room r = modern();
+        House a = house(r,"stark"), b = house(r,"lannister");
+        r.round = 2;
+        game.invite(r,a,b.id,false);
+        give(r,3,a.id);
+        assertThrows(RuleException.class, () -> game.respond(r,b,a.id,true));
+        assertThrows(RuleException.class, () -> game.invite(r,a,b.id,false));
+        game.truce(r,a,b.id,null);
+        game.truce(r,b,a.id,true);
+        assertTrue(game.peaceful(r,a.id,b.id));
+        assertFalse(game.allied(r,a.id,b.id));
+        b.x=a.x; b.y=a.y;
+        assertThrows(RuleException.class, () -> game.attack(r,a,b.id));
+        r.round = 5;
+        assertFalse(game.peaceful(r,a.id,b.id));
+    }
+
+    @Test void oathExpires() {
+        Room r = modern();
+        r.round = 2;
+        House a = house(r,"stark"), b = house(r,"lannister");
+        game.invite(r,a,b.id,false);
+        game.respond(r,b,a.id,true);
+        game.leave(r,a);
+        give(r,4,a.id);
+        r.round = 4;
+        game.endRound(r);
+        assertTrue(r.winners.isEmpty());
+        r.round++;
+        game.endRound(r);
+        assertEquals(List.of(a.id),r.winners);
     }
 
     private static int order(String id) {

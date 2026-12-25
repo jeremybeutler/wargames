@@ -28,13 +28,20 @@ public class BotScheduler {
     /** Up to this much extra, chosen at random, so bots don't move with a metronome's rhythm. */
     static final long TURN_JITTER_MS = 1600;
     private static final Logger LOG = LoggerFactory.getLogger(BotScheduler.class);
-    private static final Map<String, ReentrantLock> LOCKS = new ConcurrentHashMap<>();
+    private static final ReentrantLock[] LOCKS = java.util.stream.Stream.generate(ReentrantLock::new)
+        .limit(512).toArray(ReentrantLock[]::new);
+
+    static ReentrantLock lockFor(String code) {
+        return LOCKS[Math.floorMod(code.toUpperCase(java.util.Locale.ROOT).hashCode(), LOCKS.length)];
+    }
 
     /**
      * Extra pause after a battle: screens first finish the attacker's march, then play the battle
      * scene (about six seconds) and leave the verdict up for a few more.
      */
     static final long BATTLE_DELAY_MS = 7500;
+    /** Extra pause for each further clash of a Risk-style attack that screens have yet to play. */
+    static final long CLASH_DELAY_MS = 2600;
 
     private record Pending(long dueAt, Consumer<String> turn) {}
 
@@ -46,14 +53,23 @@ public class BotScheduler {
      * Plays the next bot turn of {@code code} after the usual pause, unless one is already queued.
      * The pause is longer when {@code battleId} (the game's latest battle, or null) is a battle
      * this game had not been scheduled after before.
+     *
+     * @param unseen clashes no screen has shown yet; none when the attacker called off an attack everyone watched
      */
-    void schedule(String code, Consumer<String> turn, Integer battleId) {
+    void schedule(String code, Consumer<String> turn, Integer battleId, int unseen) {
         int battle = battleId == null ? -1 : battleId;
         Integer previous = lastBattle.put(code, battle);
         boolean newBattle = previous != null && previous != battle && battle != -1;
         long delay = TURN_DELAY_MS + java.util.concurrent.ThreadLocalRandom.current().nextLong(TURN_JITTER_MS + 1)
-            + (newBattle ? BATTLE_DELAY_MS : 0);
+            + (newBattle && unseen > 0 ? BATTLE_DELAY_MS + (unseen - 1) * CLASH_DELAY_MS : 0);
         pending.putIfAbsent(code, new Pending(System.currentTimeMillis() + delay, turn));
+    }
+
+    private final Map<String, Pending> deadlines = new ConcurrentHashMap<>();
+
+    void deadline(String code, long due, Consumer<String> task) {
+        if (due == 0) deadlines.remove(code);
+        else deadlines.put(code, new Pending(due, task));
     }
 
     boolean isScheduled(String code) {
@@ -62,6 +78,11 @@ public class BotScheduler {
 
     @Scheduled(fixedDelay = 400)
     void tick() {
+        process(deadlines);
+        process(pending);
+    }
+
+    private void process(Map<String, Pending> pending) {
         long now = System.currentTimeMillis();
         for (Map.Entry<String, Pending> entry : pending.entrySet()) {
             if (entry.getValue().dueAt() > now) continue;
@@ -80,7 +101,7 @@ public class BotScheduler {
 
     /** Runs {@code work} while holding this game's lock. The work must save before returning. */
     static <T> T withLock(String code, Supplier<T> work) {
-        ReentrantLock lock = LOCKS.computeIfAbsent(code, ignored -> new ReentrantLock());
+        ReentrantLock lock = lockFor(code);
         lock.lock();
         try {
             return work.get();

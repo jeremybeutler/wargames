@@ -70,20 +70,148 @@ public class ThronesGameController {
         // There is no round limit any more, and the server always plays the Dead.
         Room room = game.create(generateCode(), name, SeatSessions.hash(secret), miles, 0, true, Instant.now().toString());
         room.chatMode = ChatService.mode(request.chatMode());
+        // The original Kingsroad hosting flag selects the twelve-round Council variant.
+        room.rulesVersion = request.linked() ? WesterosRoutes.VERSION : WesterosRoutes.CLASSIC;
+        room.riskBattles = true;
+        game.useReplenishing(room);
+        room.clock.minutes = TurnClock.DEFAULT_MINUTES;
         save(room);
         SeatSessions.issue(http, response, API_PATH, room.code, SeatSessions.HOST_SEAT, secret);
         return view(room, SeatSessions.HOST_SEAT);
     }
 
-    @GetMapping("/{code}")
+    @org.springframework.beans.factory.annotation.Autowired
+    private GamePush push;
+
+    @GetMapping("/{code}/push")
+    public java.util.Map<String,Object> pushInfo(@PathVariable String code, HttpServletRequest http) {
+        Room room = load(code);
+        String seat = authenticate(room,http);
+        if (seat == null) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        var sub = room.access.subscriptions.get(seat);
+        return java.util.Map.of("key",push.key(),"types",sub == null ? List.of() : sub.types());
+    }
+
+    @PostMapping("/{code}/push")
+    @Transactional
+    public void subscribe(@PathVariable String code, HttpServletRequest http, @RequestBody GamePush.Subscription sub) {
+        Room room = load(code);
+        String seat = authenticate(room,http);
+        if (seat == null || push.key().isBlank()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        if (sub.types() != null && sub.types().isEmpty()) room.access.subscriptions.remove(seat);
+        else if (GamePush.valid(sub)) room.access.subscriptions.put(seat,sub);
+        else throw badRequest("Invalid subscription.");
+        save(room);
+    }
+
+    private GamePush.State pushState(Room room) {
+        return new GamePush.State(room.access,room.clock,!room.winners.isEmpty());
+    }
+
+    @PostMapping("/{code}/clock")
+    @Transactional
+    public TurnClock.View configure(@PathVariable String code, @RequestBody TurnClock.Settings settings,
+                                    HttpServletRequest http) {
+        Room room = load(code);
+        String seat = authenticate(room, http);
+        room.clock.configure(room.status, seat, settings, room.events);
+        save(room);
+        return room.clock.view(seat);
+    }
+
+    @PostMapping("/{code}/recovery")
+    @Transactional
+    public java.util.Map<String,String> issueCode(@PathVariable String code, HttpServletRequest http) {
+        Room room = load(code);
+        String recovery = room.access.issue(authenticate(room, http));
+        save(room);
+        return java.util.Map.of("recovery", recovery);
+    }
+
+    record Recovery(String recovery, String seat, String name) {}
+
+    @PostMapping("/{code}/recover")
+    @Transactional
+    public java.util.Map<String,String> recover(@PathVariable String code, @RequestBody Recovery body,
+            HttpServletRequest http, HttpServletResponse response) {
+        Room room = load(code);
+        String seat = room.access.recover(body.recovery());
+        room.access.subscriptions.remove(seat);
+        String secret = SeatSessions.newSecret();
+        if ("host".equals(seat)) room.hostTokenHash = SeatSessions.hash(secret);
+        else {
+            House player = room.houses.stream().filter(h -> h.id.equals(seat)).findFirst().orElseThrow();
+            player.playerTokenHash = SeatSessions.hash(secret);
+        }
+        save(room);
+        SeatSessions.issue(http, response, API_PATH, room.code, seat, secret);
+        return java.util.Map.of("seat", seat);
+    }
+
+    @GetMapping("/{code}/open")
     @Transactional(readOnly = true)
+    public List<String> openSeats(@PathVariable String code) {
+        Room room = load(code);
+        if (!room.clock.joining || !("campaign".equals(room.status) && room.winners.isEmpty())) return List.of();
+        return room.houses.stream().filter(h -> h.alive && (h.bot != null || room.clock.left.contains(h.id)) && !h.ai)
+            .map(h -> h.id).toList();
+    }
+
+    @PostMapping("/{code}/claim")
+    @Transactional
+    public java.util.Map<String,String> claim(@PathVariable String code, @RequestBody Recovery body,
+            HttpServletRequest http, HttpServletResponse response) {
+        Room room = load(code);
+        if (SeatSessions.matches(SeatSessions.cookieSecret(http, "host"), room.hostTokenHash)
+            || room.houses.stream().anyMatch(h -> SeatSessions.matches(SeatSessions.cookieSecret(http,h.id), h.playerTokenHash)))
+            throw conflict("This browser already holds a seat.");
+        if (!openSeats(code).contains(body.seat())) throw conflict("That seat is unavailable.");
+        House player = room.houses.stream().filter(h -> h.id.equals(body.seat())).findFirst().orElseThrow();
+        String secret = SeatSessions.newSecret();
+        player.playerTokenHash = SeatSessions.hash(secret);
+        player.playerName = cleanName(body.name());
+        player.bot = null;
+        room.clock.claim(player.id);
+        room.access.subscriptions.remove(player.id);
+        room.access.stops.remove(player.id);
+        String fresh = room.access.issue(player.id);
+        room.events.add(player.playerName + " took over " + player.name + ".");
+        save(room);
+        SeatSessions.issue(http, response, API_PATH, room.code, player.id, secret);
+        return java.util.Map.of("seat", player.id, "recovery", fresh);
+    }
+
+    @PostMapping("/{code}/release")
+    @Transactional
+    public void release(@PathVariable String code, @RequestBody Recovery body, HttpServletRequest http) {
+        Room room = load(code);
+        if (!"host".equals(authenticate(room, http))) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        House player = room.houses.stream().filter(h -> h.id.equals(body.seat()) && h.playerTokenHash != null)
+            .findFirst().orElseThrow(() -> conflict("Choose a human player."));
+        player.playerTokenHash = null;
+        player.playerName = null;
+        if ("campaign".equals(room.status)) {
+            player.bot = TurnClock.HARD;
+            room.clock.claim(player.id);
+            room.events.add("The host released " + player.name + " to a bot.");
+        }
+        room.access.hashes.remove(player.id);
+        room.access.subscriptions.remove(player.id);
+        if ("lobby".equals(room.status)) player.claimed = false;
+        save(room);
+    }
+
+    @GetMapping("/{code}")
+    @Transactional
     public ThronesView get(@PathVariable String code, HttpServletRequest http) {
         Room room = load(code);
         String seat = authenticate(room, http);
         if (seat == null && !"lobby".equals(room.status)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "A seat on this device is required.");
         }
-        scheduleBots(room);
+        push.presence(room.code,seat,http.getHeader("X-Visible"));
+        if (syncClock(room)) save(room);
+        else scheduleBots(room);
         return view(room, seat);
     }
 
@@ -194,16 +322,40 @@ public class ThronesGameController {
         }
         if (!"campaign".equals(room.status) || !room.winners.isEmpty()) return;
         House bot = game.current(room);
-        if (bot.bot == null || !bot.alive) return;
+        if (room.clock.paused || room.clock.effectiveBot(bot.id,bot.bot) == null || !bot.alive) return;
+        finishBot(room, bot);
+    }
+
+    private void finishBot(Room room, House bot) {
+        int round = room.round;
+        game.finishAttack(room);
+        if (bot.trouble != null) {
+            game.settleTrouble(room,bot,false);
+            game.afterAction(room,bot.id);
+            if (!("campaign".equals(room.status) && room.winners.isEmpty()) || room.round != round || game.current(room) != bot) {
+                save(room);
+                return;
+            }
+        }
         ThronesBot.playTurn(game, map, room, bot, RANDOM);
         save(room);
     }
 
     /** Queues the next bot turn if a bot house is to act. */
     private void scheduleBots(Room room) {
+        if (room.clock.paused || !("campaign".equals(room.status) && room.winners.isEmpty())) {
+            bots.deadline(room.code,0,null);
+            return;
+        }
+        var clock = room.clock;
+        int round = room.round;
+        String seat = game.current(room).id;
+        long due = clock.deadline;
+        bots.deadline(room.code,due,code -> timeout(code,round,seat,due));
         if (!"campaign".equals(room.status) || !room.winners.isEmpty()) return;
         if (game.turnOrder(room).isEmpty()) return;
-        if (game.current(room).bot != null) bots.schedule(room.code, this::playBotTurn, room.lastBattle == null ? null : room.lastBattle.id);
+        if (clock.effectiveBot(seat,game.current(room).bot) != null) bots.schedule(room.code, this::playBotTurn, room.lastBattle == null ? null : room.lastBattle.id,
+            room.riskBattles ? room.freshClashes : 1);
     }
 
     @PostMapping("/{code}/start")
@@ -297,6 +449,26 @@ public class ThronesGameController {
         return act(code, http, (room, house) -> game.endTurn(room, house));
     }
 
+    @PostMapping("/{code}/press")
+    @Transactional
+    public ThronesView press(@PathVariable String code, HttpServletRequest http) {
+        return act(code,http,game::press,false);
+    }
+
+    /** Calls off a Risk-style attack that could still be pressed. */
+    @PostMapping("/{code}/stop")
+    @Transactional
+    public ThronesView stop(@PathVariable String code, HttpServletRequest http) {
+        return act(code, http, game::stopAttack, false);
+    }
+
+    /** Leaves units in a castle just captured. */
+    @PostMapping("/{code}/hold")
+    @Transactional
+    public ThronesView hold(@PathVariable String code, @RequestBody CountRequest request, HttpServletRequest http) {
+        return act(code, http, (room, house) -> game.hold(room, house, request.count() == null ? 0 : request.count()));
+    }
+
     @PostMapping("/{code}/recruit")
     @Transactional
     public ThronesView recruit(@PathVariable String code, @RequestBody CountRequest request, HttpServletRequest http) {
@@ -309,19 +481,23 @@ public class ThronesGameController {
         return act(code, http, (room, house) -> game.usePower(room, house, request.targetId()));
     }
 
-    // Invitations can be sent and answered at any time, even while a bot is taking its turn, so
-    // they run under that game's lock (not one transaction): the load and the save can't
-    // interleave with a bot's.
+    // GameGuard holds the game lock through transaction commit, including out-of-turn offers.
+    @PostMapping("/{code}/truce")
+    @Transactional
+    public ThronesView truce(@PathVariable String code, @RequestBody CoalitionRequest request, HttpServletRequest http) {
+        return act(code, http, (room, house) -> game.truce(room, house, request.houseId(), request.accept()), false);
+    }
+
     @PostMapping("/{code}/coalitions/invite")
+    @Transactional
     public ThronesView invite(@PathVariable String code, @RequestBody CoalitionRequest request, HttpServletRequest http) {
-        return BotScheduler.withLock(code.toUpperCase(Locale.ROOT), () -> act(code, http, (room, house) ->
-            game.invite(room, house, request.houseId(), Boolean.TRUE.equals(request.royal())), false));
+        return act(code, http, (room, house) -> game.invite(room, house, request.houseId(), Boolean.TRUE.equals(request.royal())), false);
     }
 
     @PostMapping("/{code}/coalitions/respond")
+    @Transactional
     public ThronesView respond(@PathVariable String code, @RequestBody CoalitionRequest request, HttpServletRequest http) {
-        return BotScheduler.withLock(code.toUpperCase(Locale.ROOT), () -> act(code, http, (room, house) ->
-            game.respond(room, house, request.houseId(), Boolean.TRUE.equals(request.accept())), false));
+        return act(code, http, (room, house) -> game.respond(room, house, request.houseId(), Boolean.TRUE.equals(request.accept())), false);
     }
 
     @PostMapping("/{code}/coalitions/leave")
@@ -342,8 +518,13 @@ public class ThronesGameController {
         }
         String seat = authenticate(room, http);
         House house = seatHouse(room, seat);
+        room.clock.requireControl(seat);
         rules(() -> {
-            if (ownTurn) game.requireTurn(room, house);
+            if (ownTurn) {
+                game.requireTurn(room, house);
+                // Doing anything but press an attack ends it.
+                game.finishAttack(room);
+            }
             action.accept(room, house);
             game.afterAction(room, house.id);
         });
@@ -395,7 +576,32 @@ public class ThronesGameController {
         }
     }
 
+    private boolean syncClock(Room room) {
+        return "campaign".equals(room.status) && room.winners.isEmpty()
+            && room.clock.sync(room.round, game.current(room).id, System.currentTimeMillis());
+    }
+
+    void timeout(String code, int round, String seat, long due) {
+        transactions.executeWithoutResult(status -> {
+            Room room = load(code);
+            if (!("campaign".equals(room.status) && room.winners.isEmpty()) || !room.clock.expired(round, seat, due, System.currentTimeMillis())
+                || room.round != round || !seat.equals(game.current(room).id)) return;
+            var player = game.current(room);
+            if (room.clock.effectiveBot(seat,player.bot) != null) return;
+            room.clock.miss(room.events);
+            if (room.clock.covered.contains(seat)) room.access.alert(seat,"cover");
+            finishBot(room, player);
+        });
+    }
+
     private void save(Room room) {
+        boolean changed = syncClock(room);
+        String code = room.code;
+        if (push != null) push.saved(code,"thrones",pushState(room),changed,
+            () -> pushState(load(code)), (id,sub) -> transactions.executeWithoutResult(tx -> {
+                Room fresh = load(code);
+                if (fresh.access.subscriptions.remove(id,sub)) save(fresh);
+            }));
         if (room.events.size() > 400) room.events = new java.util.ArrayList<>(room.events.subList(room.events.size() - 300, room.events.size()));
         try {
             games.save(new GameSession(room.code, objectMapper.writeValueAsString(room), GameSession.IRON_THRONE));
@@ -418,17 +624,18 @@ public class ThronesGameController {
             return new HouseView(house.id, house.name, house.seat, house.leader, house.heirs, house.heirIndex,
                 show ? house.units : null, show ? house.x : null, show ? house.y : null, house.gold, house.playerName,
                 house.claimed, house.ai, house.alive, house.hidden, show ? house.terrain : null,
-                show ? house.moved : null, show ? house.attacked : null, house.attacksLeft, house.movementRemaining,
+                show ? house.moved : null, show ? house.attacked : null, show ? house.attacksLeft : null, show ? house.movementRemaining : null,
                 house.movementMax, house.powerUsed, house.oathbreakerUntil, house.lockedUntil, house.dragons,
                 started ? game.income(room, house) : 0, castlesHeld(room, house.id),
                 ThronesRules.house(house.id).power(), house.recruitedThisTurn, house.screamers, house.bot,
                 ThronesRules.isDead(house.id), house.forged, started && house.alive && game.sworn(room, house),
                 show ? Travel.March.view(house.march, own == null || !game.friendly(room, own.id, house.id)) : null,
-                house == own ? Travel.Trouble.view(house.trouble) : null, show && house.shaken, show ? house.weary : 0);
+                house == own ? Travel.Trouble.view(house.trouble, room.riskBattles) : null, show && house.shaken, show ? house.weary : 0,
+                house.initialUnits);
         }).toList();
         List<CastleView> castles = room.castles.stream().map(castle -> new CastleView(castle.id, castle.name, castle.kind,
             castle.region, castle.x, castle.y, castle.owner, castle.units, castle.initialUnits, castle.great, castle.port,
-            castle.owner.equals(castle.heldBy) ? castle.heldTurns : 0, ThronesRules.musterCap(castle.name, castle.kind)))
+            castle.owner.equals(castle.heldBy) ? castle.heldTurns : 0, ThronesGame.musterCap(room, castle)))
             .toList();
         ThronesRules.Fate fate = room.fate == null ? null : ThronesRules.fate(room.fate);
         List<String> events = room.events.size() > 120 ? room.events.subList(room.events.size() - 120, room.events.size())
@@ -444,7 +651,13 @@ public class ThronesGameController {
             List.copyOf(events), room.lastBattle, map.wall(), started ? List.copyOf(room.turnOrderIds) : List.of(),
             own == null || !started ? 0 : game.recruitCost(room, own),
             map.places().stream().map(place -> new PlaceView(place.name(), place.kind(), place.x(), place.y(),
-                place.region())).toList(), room.chatMode == null ? ChatService.TEXT : room.chatMode);
+                place.region())).toList(), room.chatMode == null ? ChatService.TEXT : room.chatMode, room.rulesVersion,
+            own == null ? null : room.access.stops.get(own.id), room.truces.stream().filter(p -> p.through() == 0 || p.through() >= room.round).toList(), room.clock.view(seat),
+            game.routes.board(game,room,own), room.riskBattles,
+            own != null && own == active && room.winners.isEmpty() ? game.attackOptions(room, own) : List.of(),
+            room.winners.isEmpty() ? game.pressView(room, own) : null, room.replenish,
+            own != null && own == active && room.winners.isEmpty() ? game.regrouping(room, own) : 0,
+            room.winners.isEmpty() ? game.holdView(room, own) : null);
     }
 
     // ------------------------------------------------------------------ table talk (ChatService)
@@ -534,7 +747,7 @@ public class ThronesGameController {
     }
 
     record CreateRequest(String playerName, Double mapWidthMiles, Integer roundLimit, Boolean computerDead,
-                         String chatMode) {}
+                         String chatMode, boolean linked) {}
     record JoinRequest(String playerName, String houseId, String heir) {}
     record MoveRequest(double x, double y, String way) {}
     record TroubleRequest(boolean pressOn) {}
@@ -558,11 +771,11 @@ public class ThronesGameController {
                        List<WayView> ways) {}
     record HouseView(String id, String name, String seat, String leader, List<String> heirs, int heirIndex,
                      Integer units, Double x, Double y, int gold, String playerName, boolean claimed, boolean ai,
-                     boolean alive, boolean hidden, String terrain, Boolean moved, Boolean attacked, int attacksLeft,
-                     double movementRemaining, double movementMax, boolean powerUsed, int oathbreakerUntil, int lockedUntil,
+                     boolean alive, boolean hidden, String terrain, Boolean moved, Boolean attacked, Integer attacksLeft,
+                     Double movementRemaining, double movementMax, boolean powerUsed, int oathbreakerUntil, int lockedUntil,
                      List<String> dragons, int income, long castles, String power, int recruitedThisTurn,
                      boolean screamers, String bot, boolean dead, boolean forged, boolean sworn,
-                     Travel.MarchView march, Travel.TroubleView trouble, boolean shaken, int weary) {}
+                     Travel.MarchView march, Travel.TroubleView trouble, boolean shaken, int weary, int initialUnits) {}
     record CastleView(String id, String name, String kind, String region, double x, double y, String owner, int units,
                       int initialUnits, boolean great, boolean port, int heldTurns, int musterCap) {}
     record CoalitionView(String id, List<String> members, int sinceRound) {}
@@ -574,6 +787,8 @@ public class ThronesGameController {
                        List<CoalitionView> coalitions, List<InviteView> invites, FateView fate, int totalCastles,
                        boolean wallBreached, boolean iceDragon, List<String> winners,
                        String winnerText, List<String> events, BattleLog lastBattle, List<double[]> wall,
-                       List<String> turnOrder, int recruitCost, List<PlaceView> places, String chatMode) {}
+                       List<String> turnOrder, int recruitCost, List<PlaceView> places, String chatMode, int rulesVersion, GameAccess.Stop stop, List<ThronesState.Truce> truces, TurnClock.View clock, WesterosRoutes.Board board,
+                       boolean riskBattles, List<ThronesGame.AttackOption> attackOptions, ThronesGame.PressView press,
+                       boolean replenish, int regroup, Reinforcements.HoldView hold) {}
     record PlaceView(String name, String kind, double x, double y, String region) {}
 }

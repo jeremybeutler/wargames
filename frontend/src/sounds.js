@@ -15,20 +15,29 @@ export function toggleSound() {
   if (soundOn.value) playSound('chime')
 }
 let audioContext = null
-function getAudio() {
+export function getAudio() {
   if (!audioContext) {
     const Context = window.AudioContext || window.webkitAudioContext
     if (!Context) return null
     audioContext = new Context()
   }
-  if (audioContext.state === 'suspended') void audioContext.resume()
+  // Phones also report 'interrupted' after a call or the lock screen.
+  if (audioContext.state !== 'running') audioContext.resume().catch(() => {})
   return audioContext
 }
-// Browsers only allow audio after a tap or click, so the first one unlocks it.
-export function unlockAudio() {
+// Browsers only allow audio after a tap, click or key. On phones that counts when the finger lifts,
+// not when it lands. Keep listening, because a call or the lock screen can stop audio again.
+const gestures = []
+export function onGesture(action) { gestures.push(action) }
+function unlock() {
+  if (!wantsAudio()) return
   getAudio()
-  window.removeEventListener('pointerdown', unlockAudio)
+  gestures.forEach(action => action())
 }
+function wantsAudio() {
+  try { return soundOn.value || window.localStorage.getItem('wargames:music') === 'on' } catch { return soundOn.value }
+}
+for (const type of ['pointerup', 'touchend', 'click', 'keydown']) window.addEventListener(type, unlock, { capture: true, passive: true })
 function noiseBuffer(audio, seconds) {
   const buffer = audio.createBuffer(1, Math.ceil(audio.sampleRate * seconds), audio.sampleRate)
   const data = buffer.getChannelData(0)
@@ -42,7 +51,7 @@ function envelope(audio, at, peak, attack, decay) {
   gain.gain.exponentialRampToValueAtTime(0.0001, at + attack + decay)
   return gain
 }
-function tone(audio, out, { type = 'sine', freq, to, at, attack = 0.01, decay = 0.4, peak = 0.3 }) {
+export function tone(audio, out, { type = 'sine', freq, to, at, attack = 0.01, decay = 0.4, peak = 0.3 }) {
   const osc = audio.createOscillator()
   osc.type = type
   osc.frequency.setValueAtTime(freq, at)
@@ -52,7 +61,7 @@ function tone(audio, out, { type = 'sine', freq, to, at, attack = 0.01, decay = 
   osc.start(at)
   osc.stop(at + attack + decay + 0.05)
 }
-function noise(audio, out, { at, seconds = 0.05, freq = 2500, q = 1.2, peak = 0.4, type = 'bandpass' }) {
+export function noise(audio, out, { at, seconds = 0.05, freq = 2500, q = 1.2, peak = 0.4, type = 'bandpass' }) {
   const source = audio.createBufferSource()
   source.buffer = noiseBuffer(audio, seconds + 0.05)
   const filter = audio.createBiquadFilter()
@@ -117,7 +126,13 @@ const sounds = {
 export function playSound(name) {
   if (!soundOn.value || !sounds[name]) return
   const audio = getAudio()
-  if (!audio || audio.state !== 'running') return
+  if (!audio) return
+  if (audio.state === 'running') return start(audio, name)
+  // Waking takes a moment; a sound that would arrive late is dropped rather than played out of place.
+  const asked = Date.now()
+  audio.resume().then(() => { if (Date.now() - asked < 600) start(audio, name) }).catch(() => {})
+}
+function start(audio, name) {
   const out = audio.createGain()
   out.gain.value = 0.7
   out.connect(audio.destination)

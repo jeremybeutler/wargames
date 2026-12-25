@@ -46,14 +46,27 @@ final class ThronesDeadAi {
         List<House> enemies = game.enemiesAt(room, dead);
         if (!enemies.isEmpty()) {
             game.attack(room, dead, enemies.get(0).id);
+            pressOn(room, dead);
             return true;
         }
         Castle castle = ThronesGame.castleAt(room, dead.x, dead.y);
-        if (castle != null && !castle.owner.equals(dead.id)) {
+        if (castle != null && !castle.owner.equals(dead.id)
+            && (!WesterosRoutes.enabled(room) || !ThronesRules.isDead(castle.owner))) {
             game.attack(room, dead, castle.id);
+            pressOn(room, dead);
             return true;
         }
         return false;
+    }
+
+    /** The Dead feel no fear: they press a Risk-style attack unless it is plainly lost. */
+    private void pressOn(Room room, House dead) {
+        while (dead.alive && dead.units > 0 && game.pressable(room, dead)) {
+            House enemy = ThronesGame.livingHouse(room, room.attack.targetId);
+            Castle castle = enemy != null ? null : ThronesGame.castleAt(room, dead.x, dead.y);
+            if (ThronesBot.worth(game, room, dead, enemy, castle) < 0.4) return;
+            game.press(room, dead);
+        }
     }
 
     /** The nearest castle or visible army the Dead can reach over land. */
@@ -72,7 +85,9 @@ final class ThronesDeadAi {
         List<House> others = room.houses.stream()
             .filter(other -> other != dead && other.alive && ThronesRules.isDead(other.id)).toList();
         List<double[]> reachable = candidates.stream()
-            .filter(point -> map.waterFraction(dead.x, dead.y, point[0], point[1]) == 0).toList();
+            .filter(point -> WesterosRoutes.enabled(room)
+                ? game.routes.next(game,room,dead,point[0],point[1]) != null
+                : map.waterFraction(dead.x, dead.y, point[0], point[1]) == 0).toList();
         Comparator<double[]> nearest = Comparator.comparingDouble(point -> ThronesMap.distance(dead.x, dead.y, point[0], point[1]));
         // Leave a target to a fellow army that is closer to it, so the Dead spread out.
         return reachable.stream()
@@ -84,6 +99,11 @@ final class ThronesDeadAi {
 
     /** Moves as far along the straight line to the target as this turn's movement allows. */
     private void march(Room room, House dead, double x, double y) {
+        if (WesterosRoutes.enabled(room)) {
+            var step = game.routes.next(game,room,dead,x,y);
+            if (step != null) game.move(room,dead,step.x(),step.y());
+            return;
+        }
         MovePlan best = affordable(room, dead, x, y);
         if (best == null) {
             double low = 0;

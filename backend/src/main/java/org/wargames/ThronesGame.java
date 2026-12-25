@@ -3,7 +3,7 @@ package org.wargames;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -43,9 +43,15 @@ final class ThronesGame {
      * plays them one paced turn at a time through BotScheduler, like any other bot.
      */
     boolean inlineAi = true;
-    private final Map<Double, List<TerrainRegion>> snowCache = new HashMap<>();
+    private final Map<Double, List<TerrainRegion>> snowCache = new ConcurrentHashMap<>();
+
+    static final int PRESS_COST = 2, DEAD_LIMIT = 8;
+    /** The Kingsroad ends here: the Great Council crowns whoever is closest to their goal. */
+    static final int COUNCIL_ROUND = 12;
+    final WesterosRoutes routes;
 
     ThronesGame(ThronesMap map, Random random) {
+        routes = new WesterosRoutes(map);
         this.map = map;
         this.random = random;
         this.d6 = () -> random.nextInt(6) + 1;
@@ -138,7 +144,8 @@ final class ThronesGame {
             House owner = room.houses.stream().filter(house -> house.alive && house.seat.equals(place.name()))
                 .findFirst().orElse(null);
             castle.owner = owner == null ? ThronesRules.NEUTRAL : owner.id;
-            castle.units = owner == null ? ThronesRules.neutralGarrison(place.name(), place.kind()) : 2;
+            castle.units = room.replenish ? ThronesRules.startingGarrison(place.name(), place.kind(), owner != null)
+                : owner == null ? ThronesRules.neutralGarrison(place.name(), place.kind()) : 2;
             castle.initialUnits = castle.units;
             room.castles.add(castle);
         }
@@ -152,7 +159,7 @@ final class ThronesGame {
         room.turnIndex = 0;
         room.events.add("Turn order: " + room.turnOrderIds.stream().map(id -> house(room, id).name)
             .collect(Collectors.joining(", ")) + ".");
-        room.events.add("Beyond the Wall, the Dead wait for Winter. Hold every castle in the realm to win, together or alone.");
+        room.events.add(room.rulesVersion >= 2 ? "Hold four great seats alone or six with one ally at round end. The Dead wait for Winter." : "Beyond the Wall, the Dead wait for Winter. Hold every castle in the realm to win, together or alone.");
         room.events.add("Round 1 begins. It is Summer.");
         beginTurn(room);
         runComputerTurns(room);
@@ -163,6 +170,16 @@ final class ThronesGame {
     MovePlan plan(Room room, House mover, double requestedX, double requestedY) {
         if (requestedX < 0 || requestedX > 100 || requestedY < 0 || requestedY > 100) {
             throw new RuleException("The destination must be on the map.");
+        }
+        if (WesterosRoutes.enabled(room)) {
+            if (mover.moved || mover.attacked) throw new RuleException("You already marched or fought.");
+            var stop = routes.at(requestedX,requestedY);
+            String mode = stop == null ? null : routes.legal(this,room,mover).get(stop.name());
+            if (mode == null) throw new RuleException("Choose a highlighted destination.");
+            int wall = "fly".equals(mode) ? 0 : checkWall(room,mover,stop.x(),stop.y());
+            return new MovePlan(stop.x(),stop.y(),ThronesMap.distance(mover.x,mover.y,stop.x(),stop.y())
+                * room.mapWidthMiles / 100, mover.movementRemaining, mode, 0,
+                terrainAt(room,stop.x(),stop.y(),mover.id),List.of(),wall);
         }
         double[] target = snap(room, mover, requestedX, requestedY);
         double x = target[0];
@@ -213,7 +230,7 @@ final class ThronesGame {
      * The Wall can only be crossed by stepping onto it at a castle you (or an ally) hold, or once
      * the Dead have breached it. Returns the side the party comes from when it steps onto the Wall.
      */
-    private int checkWall(Room room, House mover, double x, double y) {
+    int checkWall(Room room, House mover, double x, double y) {
         int from = map.wallSide(mover.x, mover.y);
         int to = map.wallSide(x, y);
         if (to == 0) return from == 0 ? mover.wallFrom : from;
@@ -237,6 +254,7 @@ final class ThronesGame {
 
     /** The road or river march this army can make towards a spot this turn, or null if none helps. */
     TravelNetwork.Journey journey(Room room, House mover, double requestedX, double requestedY, TravelNetwork.Kind kind) {
+        if (WesterosRoutes.enabled(room)) return null;
         // The Dead keep to the snow, and dragons fly over everything.
         if (!mover.dragons.isEmpty() || ThronesRules.isDead(mover.id)) return null;
         double[] target = snap(room, mover, requestedX, requestedY);
@@ -282,7 +300,7 @@ final class ThronesGame {
 
     /** Moves by the wilds, or along a road or river ("road", "river"). */
     void move(Room room, House mover, double x, double y, String way) {
-        if (way == null || Travel.WILDS.equals(way)) {
+        if (WesterosRoutes.enabled(room) || way == null || Travel.WILDS.equals(way)) {
             move(room, mover, x, y);
             return;
         }
@@ -296,6 +314,7 @@ final class ThronesGame {
         if (journey == null) throw new RuleException("No " + kind.key() + " helps on that journey.");
         boolean startedHidden = mover.hidden;
         if (d6.getAsInt() > 1) {
+            room.access.march(mover.id, journey, false);
             travelled(room, mover, journey, startedHidden);
             arrive(room, mover);
             return;
@@ -304,6 +323,7 @@ final class ThronesGame {
             mover.units, false, random);
         travelled(room, mover, interrupted.made(), startedHidden);
         mover.trouble = interrupted.trouble();
+        room.access.march(mover.id, journey, true);
         room.events.add("Trouble on the " + journey.name() + " for " + mover.leader + ": " + mover.trouble.title + ".");
     }
 
@@ -331,6 +351,7 @@ final class ThronesGame {
         house.trouble = null;
         if (pressOn) {
             double[] end = trouble.end();
+            room.access.pressed(house.id, end[0], end[1]);
             house.wallFrom = checkWall(room, house, end[0], end[1]);
             house.x = end[0];
             house.y = end[1];
@@ -350,7 +371,7 @@ final class ThronesGame {
                 default -> house.weary = RoadTroubles.WEARY_POINTS;
             }
             room.events.add(house.leader + " pressed on along the " + trouble.name + ". "
-                + RoadTroubles.costText(trouble.cost) + ".");
+                + RoadTroubles.costText(trouble.cost, room.riskBattles) + ".");
         } else {
             room.events.add(house.leader + " left the " + trouble.name + " and stopped for the day.");
         }
@@ -374,6 +395,7 @@ final class ThronesGame {
         mover.terrain = plan.destinationTerrain();
         mover.hidden = mover.visibleUntilRound < room.round && concealedIn(mover.terrain);
         mover.march = null;
+        room.access.stops.remove(mover.id);
         mover.onWay = false;
         if (arrive(room, mover)) return;
         if (!mover.hidden) {
@@ -383,6 +405,10 @@ final class ThronesGame {
                 case "sail" -> "sailed";
                 default -> "marched";
             };
+            if (WesterosRoutes.enabled(room)) {
+                room.events.add(mover.leader + " " + verb + " to " + routes.at(mover.x,mover.y).name() + ".");
+                return;
+            }
             room.events.add(String.format(Locale.ROOT, "%s %s %.0f miles%s.", mover.leader, verb, plan.miles(),
                 castle == null ? "" : " to " + castle.name));
         }
@@ -410,23 +436,27 @@ final class ThronesGame {
     /** Attacks an army here, or the castle here, with a tactic (see Battle.Tactic). */
     void attack(Room room, House attacker, String targetId, Battle.Tactic tactic) {
         requireTurn(room, attacker);
+        finishAttack(room);
         if (attacker.attacksLeft <= 0) throw new RuleException("Your army has already attacked this turn.");
         List<House> enemies = enemiesAt(room, attacker);
         House targetHouse = room.houses.stream().filter(house -> house.id.equals(targetId)).findFirst().orElse(null);
         if (targetHouse != null) {
+            if (peaceful(room, attacker.id, targetHouse.id)) throw new RuleException("A truce protects that army.");
             if (allied(room, attacker.id, targetHouse.id)) {
                 throw new RuleException("You have a pact with " + targetHouse.name + ". Break it first.");
             }
             if (!enemies.contains(targetHouse)) throw new RuleException("That army is not here.");
             requireTactic(room, attacker, tactic, false);
             spendAttack(attacker);
-            fight(room, attacker, targetHouse, tactic);
+            if (room.riskBattles) startAttack(room, attacker, targetHouse, null, tactic);
+            else fight(room, attacker, targetHouse, tactic);
             return;
         }
         Castle castle = room.castles.stream().filter(item -> item.id.equals(targetId)).findFirst()
             .orElseThrow(() -> new RuleException("Choose an army or castle to attack."));
         if (!same(attacker.x, attacker.y, castle.x, castle.y)) throw new RuleException("Move onto " + castle.name + " to attack it.");
         if (castle.owner.equals(attacker.id)) throw new RuleException("You already hold " + castle.name + ".");
+        if (peaceful(room, attacker.id, castle.owner)) throw new RuleException("A truce protects that castle.");
         if (allied(room, attacker.id, castle.owner)) {
             throw new RuleException(house(room, castle.owner).name + " is your ally. Break the pact first.");
         }
@@ -436,7 +466,280 @@ final class ThronesGame {
         }
         requireTactic(room, attacker, tactic, true);
         spendAttack(attacker);
-        siege(room, attacker, castle, tactic);
+        if (room.riskBattles) startAttack(room, attacker, null, castle, tactic);
+        else siege(room, attacker, castle, tactic);
+    }
+
+    // ------------------------------------------------------------------ Risk-style battles
+
+    /** Both sides of a Risk-style battle, and what shaped them. */
+    record Sides(Battle.Side attack, Battle.Side defense, List<String> notes) {}
+
+    /** Opens an attack with its first clash. Until one goes against the attacker, they may press it. */
+    private void startAttack(Room room, House attacker, House defender, Castle castle, Battle.Tactic tactic) {
+        room.attack = new Battle.Attack(attacker.id, defender != null ? defender.id : castle.id, tactic);
+        BattleLog log = new BattleLog();
+        log.id = ++room.battleCount;
+        log.round = room.round;
+        log.attackerId = attacker.id;
+        log.attacker = attacker.leader + " (" + attacker.name + ")";
+        log.attackerStart = attacker.units;
+        log.defenderId = room.attack.targetId;
+        log.defender = defender != null ? defender.leader + " (" + defender.name + ")" : castle.name;
+        log.defenderStart = defender != null ? defender.units : castle.units;
+        log.captured = defender != null ? null : false;
+        log.tactic = tactic == Battle.Tactic.ASSAULT ? null : tactic.label;
+        log.notes = new ArrayList<>(sides(room, attacker, defender, castle, tactic).notes());
+        room.lastBattle = log;
+        room.access.alert(defender != null ? defender.id : castle.owner, "attack");
+        clash(room);
+    }
+
+    /** The attacker throws in another clash, at no cost. */
+    private void pressAttack(Room room, House attacker) {
+        requireTurn(room, attacker);
+        if (!pressable(room, attacker)) throw new RuleException("There is no attack to press.");
+        clash(room);
+    }
+
+    /** Whether this house has an attack to press. Peace made since the last clash ends it. */
+    boolean pressable(Room room, House attacker) {
+        if (attacker == null || room.attack == null || !room.attack.attackerId.equals(attacker.id)) return false;
+        House defender = livingHouse(room, room.attack.targetId);
+        Castle castle = castleById(room, room.attack.targetId);
+        if (defender == null && castle == null) return false;
+        String owner = defender != null ? defender.id : castle.owner;
+        return !peaceful(room, attacker.id, owner) && !friendly(room, attacker.id, owner);
+    }
+
+    /** The attacker calls it off. */
+    void stopAttack(Room room, House attacker) {
+        requireTurn(room, attacker);
+        if (room.attack == null) throw new RuleException("There is no attack to end.");
+        finishAttack(room);
+    }
+
+    private static Castle castleById(Room room, String id) {
+        return room.castles.stream().filter(castle -> castle.id.equals(id)).findFirst().orElse(null);
+    }
+
+    private List<House> helpers(Room room, House attacker, House defender) {
+        return room.houses.stream().filter(other -> other.alive && other != defender && other != attacker
+            && allied(room, defender.id, other.id) && same(other.x, other.y, defender.x, defender.y)).toList();
+    }
+
+    /** What each side brings: the same powers as ever, but bonuses go on the highest die and only the best dice are kept. */
+    Sides sides(Room room, House attacker, House defender, Castle castle, Battle.Tactic tactic) {
+        List<String> notes = new ArrayList<>();
+        String targetOwner = defender != null ? defender.id : castle.owner;
+        if (tactic != Battle.Tactic.ASSAULT) notes.add(tactic.label + ": " + tactic.riskText);
+        int attackBonus = attackModifier(room, attacker, targetOwner, castle);
+        int defenseBonus = defender != null ? defenseModifier(room, defender, attacker) : castleDefenseModifier(room, castle);
+        note(notes, attacker.leader, attackBonus);
+        note(notes, defender != null ? defender.leader : castle.name, defenseBonus);
+        attackBonus += tactic.riskBonus() - shaken(notes, attacker);
+        int attackExtra = tactic.riskExtra() + dragons(notes, room, attacker);
+        if (call(room, targetOwner) > 0) {
+            attackExtra += 1;
+            notes.add("Call to arms: " + attacker.leader + " rolls 1 extra die");
+        }
+        int defenseExtra = 0;
+        int backing = 0;
+        if (defender != null) {
+            defenseBonus -= shaken(notes, defender);
+            defenseExtra = dragons(notes, room, defender);
+            List<House> helpers = helpers(room, attacker, defender);
+            if (!helpers.isEmpty()) {
+                defenseExtra += 1;
+                backing = helpers.stream().mapToInt(helper -> helper.units).sum();
+                notes.add(helpers.stream().map(helper -> helper.name).collect(Collectors.joining(", ")) + " fought beside "
+                    + defender.name + ": 1 extra die");
+            }
+        }
+        boolean moonDoor = defender != null ? atPlace(defender.x, defender.y, ThronesRules.THE_EYRIE)
+            : ThronesRules.THE_EYRIE.equals(castle.name);
+        if (moonDoor) notes.add("The Moon Door: a clash that goes against " + attacker.leader + " costs 1 more unit");
+        boolean dragonfire = castle != null && !attacker.dragons.isEmpty();
+        if (dragonfire) notes.add("Dragonfire: a clash " + attacker.leader + " wins burns 1 more unit");
+        return new Sides(
+            new Battle.Side(attackBonus, attackExtra, tactic.riskLimit(), dragonfire ? 1 : 0, 0, tactic.safeOnFail(), false, false),
+            new Battle.Side(defenseBonus, defenseExtra, Battle.MAX_DEFENSE, (moonDoor ? 1 : 0) + tactic.extraLossOnFail(), backing,
+                false, false, false),
+            notes);
+    }
+
+    private static void note(List<String> notes, String who, int bonus) {
+        if (bonus != 0) notes.add(who + " " + (bonus > 0 ? "+" : "−") + Math.min(Battle.MAX_BONUS, Math.abs(bonus)) + " on the highest die");
+    }
+
+    /** Trouble on the road takes 1 from the highest die in the next battle. */
+    private static int shaken(List<String> notes, House house) {
+        if (!house.shaken) return 0;
+        notes.add("Trouble on the road: " + house.leader + " −1 on the highest die");
+        return 1;
+    }
+
+    /** One extra die for each dragon; the Night King's ice dragon counts too. */
+    private static int dragons(List<String> notes, Room room, House house) {
+        int dragons = house.dragons.size() + (ThronesRules.DEAD.equals(house.id) && room.iceDragon ? 1 : 0);
+        if (dragons > 0) notes.add(house.leader + "'s " + (dragons == 1 ? "dragon: 1 extra die" : "dragons: " + dragons + " extra dice"));
+        return dragons;
+    }
+
+    private void clash(Room room) {
+        Battle.Attack attack = room.attack;
+        House attacker = house(room, attack.attackerId);
+        House defender = livingHouse(room, attack.targetId);
+        Castle castle = defender != null ? null : castleById(room, attack.targetId);
+        Sides sides = sides(room, attacker, defender, castle, attack.tactic);
+        Battle.Clash clash = Battle.clash(attacker.units, defender != null ? defender.units : castle.units,
+            sides.attack(), sides.defense(), d6);
+        room.freshClashes++;
+        reveal(room, attacker);
+        if (defender != null) {
+            reveal(room, defender);
+            if (ThronesRules.isDead(defender.id)) forge(room, attacker);
+            if (ThronesRules.isDead(attacker.id)) {
+                forge(room, defender);
+                helpers(room, attacker, defender).forEach(helper -> forge(room, helper));
+            }
+        } else if (ThronesRules.isDead(castle.owner)) {
+            forge(room, attacker);
+        }
+        BattleLog log = room.lastBattle;
+        String target = defender != null ? defender.leader : castle.name;
+        String story = attacker.leader + (log.clashes.isEmpty() ? " attacked " : " pressed the attack on ") + target + ": " + clash.text() + ". ";
+        attack.count(clash);
+        log.add(clash);
+        attacker.units = clash.attackerUnits();
+        if (defender != null) defender.units = clash.defenderUnits();
+        else castle.units = clash.defenderUnits();
+        log.open = attack.tactic.pressable() && !Battle.ends(clash, sides.attack(), sides.defense());
+
+        if (clash.defenderFell()) story += castle != null ? capture(room, attacker, castle) : target + "'s army was broken.";
+        else if (clash.attackerFell()) story += attacker.leader + "'s army was broken.";
+        else story += losses(attacker.leader, clash.attackerLosses(), target, clash.defenderLosses());
+        room.events.add(story);
+        if (!log.open) finishAttack(room);
+        int told = room.events.size();
+        if (clash.defenderFell() && defender != null) fall(room, defender, attacker);
+        if (clash.attackerFell()) {
+            fall(room, attacker, defender != null ? defender
+                : ThronesRules.NEUTRAL.equals(castle.owner) ? null : house(room, castle.owner));
+        }
+        // What became of a broken army: a dragon died, an heir rose, or the house is no more.
+        log.note = String.join(" ", java.util.stream.Stream.concat(java.util.stream.Stream.of(story),
+            room.events.subList(told, room.events.size()).stream()).toList());
+    }
+
+    private static String losses(String attacker, int attackerLost, String defender, int defenderLost) {
+        if (attackerLost == 0 && defenderLost == 0) return attacker + " pulled back without loss.";
+        if (attackerLost == defenderLost) return "Each side lost " + units(attackerLost) + ".";
+        if (attackerLost == 0) return defender + " lost " + units(defenderLost) + ".";
+        if (defenderLost == 0) return attacker + " lost " + units(attackerLost) + ".";
+        return attacker + " lost " + units(attackerLost) + " and " + defender + " lost " + units(defenderLost) + ".";
+    }
+
+    private static String units(int count) {
+        return count + (count == 1 ? " unit" : " units");
+    }
+
+    /** Hands a castle to the house that took it, and says what that means. */
+    private String capture(Room room, House attacker, Castle castle) {
+        String previous = castle.owner;
+        castle.owner = attacker.id;
+        offerHold(room, attacker, castle);
+        String outcome = attacker.name + " captured " + castle.name + "!";
+        if (ThronesRules.WALL_CASTLES.contains(castle.name) && ThronesRules.isDead(attacker.id)) {
+            room.wallBreached = true;
+            outcome += " The Wall is breached.";
+        }
+        if (!ThronesRules.NEUTRAL.equals(previous) && !ThronesRules.isDead(previous)) {
+            House loserHouse = house(room, previous);
+            if (loserHouse.alive && loserHouse.seat.equals(castle.name)) outcome += " " + loserHouse.name + " has lost its seat.";
+        }
+        return outcome;
+    }
+
+    /** Ends the attack in progress, if any: the Dead count their new recruits, and trouble on the road is shaken off. */
+    void finishAttack(Room room) {
+        Battle.Attack attack = room.attack;
+        if (attack == null) return;
+        room.attack = null;
+        room.lastBattle.open = false;
+        House attacker = house(room, attack.attackerId);
+        House defender = livingHouse(room, attack.targetId);
+        attacker.shaken = false;
+        if (defender != null) defender.shaken = false;
+        // The Dead grow by an attack that cost them less than it cost the living, however many clashes it took.
+        BattleLog log = room.lastBattle;
+        if (attack.attackerLost < attack.defenderLost && !log.attackerFell) armyOfTheDead(room, attacker);
+        if (attack.defenderLost < attack.attackerLost && !log.defenderFell) armyOfTheDead(room, defender);
+    }
+
+    /** What an attacker can do about one enemy here: each tactic's dice and chances. */
+    record AttackOption(String targetId, String goal, java.util.Map<String, Battle.Forecast> tactics) {}
+
+    /** The enemies this house can attack where it stands, as far as it can see. */
+    List<AttackOption> attackOptions(Room room, House attacker) {
+        if (!room.riskBattles || attacker == null || attacker.attacksLeft <= 0) return List.of();
+        List<House> enemies = enemiesAt(room, attacker).stream().filter(enemy -> !enemy.hidden).toList();
+        if (!enemies.isEmpty()) return enemies.stream().map(enemy -> option(room, attacker, enemy, null)).toList();
+        Castle castle = castleAt(room, attacker.x, attacker.y);
+        return castle == null || friendly(room, attacker.id, castle.owner) || peaceful(room, attacker.id, castle.owner)
+            ? List.of() : List.of(option(room, attacker, null, castle));
+    }
+
+    private AttackOption option(Room room, House attacker, House defender, Castle castle) {
+        java.util.Map<String, Battle.Forecast> tactics = new java.util.LinkedHashMap<>();
+        for (Battle.Tactic tactic : Battle.Tactic.values()) {
+            if (tactic.refusal(defender == null, flankSupport(room, attacker)) != null) continue;
+            tactics.put(tactic.key(), forecast(room, attacker, defender, castle, tactic));
+        }
+        return new AttackOption(defender != null ? defender.id : castle.id, defender != null ? "defeat" : "capture", tactics);
+    }
+
+    private Battle.Forecast forecast(Room room, House attacker, House defender, Castle castle, Battle.Tactic tactic) {
+        Sides sides = sides(room, attacker, defender, castle, tactic);
+        return Battle.forecast(attacker.units, defender != null ? defender.units : castle.units, sides.attack(), sides.defense(), tactic);
+    }
+
+    /** The exact chances of a Risk-style attack, pressed to the end. */
+    Battle.Odds odds(Room room, House attacker, House defender, Castle castle) {
+        Sides sides = sides(room, attacker, defender, castle, Battle.Tactic.ASSAULT);
+        return Battle.odds(attacker.units, defender != null ? defender.units : castle.units, sides.attack(), sides.defense(), true);
+    }
+
+    /** The attack a player may press, and how the next clash looks. */
+    record PressView(String targetId, String target, String goal, int units, int targetUnits, Battle.Forecast odds) {}
+
+    PressView pressView(Room room, House attacker) {
+        if (!pressable(room, attacker)) return null;
+        House defender = livingHouse(room, room.attack.targetId);
+        Castle castle = defender != null ? null : castleById(room, room.attack.targetId);
+        return new PressView(room.attack.targetId, defender != null ? defender.leader : castle.name, defender != null ? "defeat" : "capture",
+            attacker.units, defender != null ? defender.units : castle.units, forecast(room, attacker, defender, castle, room.attack.tactic));
+    }
+
+    // ------------------------------------------------------------------ battles in older games
+
+    /** Spend a reserve to exploit a successful siege once, while the same army is still there. */
+    void press(Room room, House attacker) {
+        if (room.riskBattles) {
+            pressAttack(room, attacker);
+            return;
+        }
+        requireTurn(room,attacker);
+        Castle target = castleAt(room,attacker.x,attacker.y);
+        if (!WesterosRoutes.enabled(room) || attacker.pressed || attacker.attacksLeft > 0
+            || target == null || !target.id.equals(attacker.breach) || attacker.gold < PRESS_COST
+            || friendly(room,attacker.id,target.owner) || peaceful(room,attacker.id,target.owner)
+            || !enemiesAt(room,attacker).isEmpty()) throw new RuleException("No opening to press this siege.");
+        attacker.pressed = true;
+        attacker.breach = null;
+        attacker.gold -= PRESS_COST;
+        room.events.add(attacker.name + " spent " + PRESS_COST + " gold to press the siege.");
+        siege(room,attacker,target,Battle.Tactic.ASSAULT);
     }
 
     private void requireTactic(Room room, House attacker, Battle.Tactic tactic, boolean againstWalls) {
@@ -471,13 +774,14 @@ final class ThronesGame {
     }
 
     private static void spendAttack(House attacker) {
+        attacker.breach = null;
         attacker.attacksLeft -= 1;
         attacker.attacked = true;
     }
 
     List<House> enemiesAt(Room room, House house) {
         return room.houses.stream().filter(other -> other.alive && !other.id.equals(house.id)
-            && !allied(room, house.id, other.id) && same(house.x, house.y, other.x, other.y)).toList();
+            && !peaceful(room, house.id, other.id) && !allied(room, house.id, other.id) && same(house.x, house.y, other.x, other.y)).toList();
     }
 
     void fight(Room room, House attacker, House defender) {
@@ -485,13 +789,11 @@ final class ThronesGame {
     }
 
     void fight(Room room, House attacker, House defender, Battle.Tactic tactic) {
-        List<House> helpers = room.houses.stream().filter(other -> other.alive && other != defender
-            && other != attacker && allied(room, defender.id, other.id) && same(other.x, other.y, defender.x, defender.y))
-            .toList();
+        List<House> helpers = helpers(room, attacker, defender);
         int defenseDice = tactic.defenseDice(dice(room, defender) + helpers.stream().mapToInt(helper -> helper.units).sum());
         int attackModifier = attackModifier(room, attacker, defender.id, null) + tactic.attackBonus();
         int defenseModifier = defenseModifier(room, defender, attacker);
-        Battle.Result result = Battle.roll(dice(room, attacker), attackModifier, defenseDice, defenseModifier, d6);
+        Battle.Result result = Battle.roll(dice(room, attacker) + call(room, defender.id), attackModifier, defenseDice, defenseModifier, d6);
         attacker.shaken = false;
         defender.shaken = false;
         reveal(room, attacker);
@@ -503,6 +805,7 @@ final class ThronesGame {
         }
         House winner = result.attackerWon() ? attacker : defender;
         House loser = result.attackerWon() ? defender : attacker;
+        room.access.alert(defender.id,"attack");
         BattleLog log = log(room, attacker, defender.id, defender.leader + " (" + defender.name + ")", result,
             attackModifier, defenseModifier);
         log.tactic = tactic == Battle.Tactic.ASSAULT ? null : tactic.label;
@@ -533,30 +836,21 @@ final class ThronesGame {
     void siege(Room room, House attacker, Castle castle, Battle.Tactic tactic) {
         int attackModifier = attackModifier(room, attacker, castle.owner, castle) + tactic.attackBonus();
         int defenseModifier = castleDefenseModifier(room, castle);
-        Battle.Result result = Battle.roll(dice(room, attacker), attackModifier, tactic.defenseDice(Math.max(1, castle.units)),
+        Battle.Result result = Battle.roll(dice(room, attacker) + call(room, castle.owner), attackModifier, tactic.defenseDice(Math.max(1, castle.units)),
             defenseModifier, d6);
         attacker.shaken = false;
         reveal(room, attacker);
         if (ThronesRules.isDead(castle.owner)) forge(room, attacker);
+        room.access.alert(castle.owner,"attack");
         BattleLog log = log(room, attacker, castle.id, castle.name, result, attackModifier, defenseModifier);
         String outcome;
         if (result.attackerWon()) {
             if (castle.units == 0) {
-                String previous = castle.owner;
-                castle.owner = attacker.id;
                 log.captured = true;
-                outcome = attacker.name + " captured " + castle.name + "!";
-                if (ThronesRules.WALL_CASTLES.contains(castle.name) && ThronesRules.isDead(attacker.id)) {
-                    room.wallBreached = true;
-                    outcome += " The Wall is breached.";
-                }
-                if (!ThronesRules.NEUTRAL.equals(previous) && !ThronesRules.isDead(previous)) {
-                    House loserHouse = house(room, previous);
-                    if (loserHouse.alive && loserHouse.seat.equals(castle.name)) {
-                        outcome += " " + loserHouse.name + " has lost its seat.";
-                    }
-                }
+                outcome = capture(room, attacker, castle);
             } else {
+                if (WesterosRoutes.enabled(room) && !attacker.pressed && !ThronesRules.isDead(attacker.id)
+                    && !tactic.safeOnFail()) attacker.breach = castle.id;
                 int burned = attacker.dragons.isEmpty() ? 1 : 2;
                 castle.units = Math.max(0, castle.units - burned);
                 log.captured = false;
@@ -647,8 +941,14 @@ final class ThronesGame {
         return 0;
     }
 
+    /** How far an army of the Dead can grow in the Kingsroad game; twice as far when every army starts twice the size. */
+    private static int deadLimit(Room room) {
+        return room.replenish ? 2 * DEAD_LIMIT : DEAD_LIMIT;
+    }
+
     private void armyOfTheDead(Room room, House winner) {
         if (winner != null && winner.alive && ThronesRules.isDead(winner.id)) {
+            if (WesterosRoutes.enabled(room) && winner.units >= deadLimit(room)) return;
             winner.units += 1;
             room.events.add("The fallen rise: the Army of the Dead grows to " + winner.units + ".");
         }
@@ -689,7 +989,7 @@ final class ThronesGame {
                 ThronesMap.Place home = map.place(ThronesRules.DEAD_HOME);
                 house.x = home.x();
                 house.y = home.y();
-                house.units = 3;
+                house.units = room.replenish ? house.initialUnits : 3;
                 house.wallFrom = 0;
                 room.events.add("The Night King cannot be slain without dragonglass, dragonfire or Valyrian steel. "
                     + "He withdraws to the Lands of Always Winter.");
@@ -721,7 +1021,7 @@ final class ThronesGame {
         room.events.add("The realm rejoices: " + killer.name + " gains 6 gold and every living house gains 2 units.");
     }
 
-    /** The leader dies. The next heir takes over: in place, or rising at the house's seat with 1 unit. */
+    /** The leader dies. The next heir takes over: in place, or rising at the house's seat with 1 unit (2 where armies replenish). */
     void succession(Room room, House house, boolean inPlace) {
         String fallen = house.leader;
         house.heirIndex += 1;
@@ -744,7 +1044,7 @@ final class ThronesGame {
             }
             house.x = home.x;
             house.y = home.y;
-            house.units = 1;
+            house.units = room.replenish ? 2 : 1;
             house.wallFrom = 0;
             house.terrain = terrainAt(room, house.x, house.y, house.id);
             reveal(room, house);
@@ -799,7 +1099,7 @@ final class ThronesGame {
 
     int income(Room room, House house) {
         if (ThronesRules.isDead(house.id)) return 0;
-        if (house.oathbreakerUntil >= room.round || fateActive(room, "blight")) return 0;
+        if ((room.rulesVersion < 2 && house.oathbreakerUntil >= room.round) || fateActive(room, "blight")) return 0;
         int income = "lannister".equals(house.id) ? 2 : 0;
         for (Castle castle : room.castles) {
             if (!castle.owner.equals(house.id)) continue;
@@ -825,8 +1125,63 @@ final class ThronesGame {
     }
 
     /** Invite another house to join forces; it answers when it likes (bots answer at once). */
+    static final int SOLO = 4, PAIR = 6, ALLIANCE_LIMIT = 3, CALL = 4, PENALTY = 2, TRUCE = 3;
+
+    boolean eligible(Room room, House a, House b) {
+        return room.rulesVersion < 2 || (room.round >= 2 && a.alive && b.alive
+            && room.houses.stream().filter(h -> h.alive && !ThronesRules.isDead(h.id)).count() >= 3
+            && coalitionOf(room, a.id) == null && coalitionOf(room, b.id) == null
+            && a.oathbreakerUntil < room.round && b.oathbreakerUntil < room.round
+            && greatSeats(room, a.id) < ALLIANCE_LIMIT && greatSeats(room, b.id) < ALLIANCE_LIMIT);
+    }
+
+    private void checkPair(Room room, House a, House b) {
+        if (!eligible(room, a, b)) throw new RuleException(
+            "From round 2 with three living houses, both partners must be free, trusted and below three great seats.");
+    }
+
+    boolean peaceful(Room room, String a, String b) {
+        return room.truces.stream().anyMatch(p -> p.through() >= room.round && p.through() > 0
+            && ((p.from().equals(a) && p.to().equals(b)) || (p.from().equals(b) && p.to().equals(a))));
+    }
+
+    void truce(Room room, House actor, String target, Boolean accept) {
+        House other = house(room, target);
+        if (room.rulesVersion < 2 || actor == other || !actor.alive || !other.alive
+            || ThronesRules.isDead(actor.id) || ThronesRules.isDead(target) || peaceful(room, actor.id, target))
+            throw new RuleException("Choose a living house without an active truce.");
+        var offer = new ThronesState.Truce(actor.id, target, 0);
+        var reverse = new ThronesState.Truce(target, actor.id, 0);
+        if (accept == null) {
+            if (room.truces.contains(offer) || room.truces.contains(reverse)) throw new RuleException("Offer pending.");
+            room.truces.add(offer);
+            room.access.alert(target,"offer");
+            room.events.add(actor.name + " offered a truce to " + other.name + ".");
+            if (room.clock.effectiveBot(other.id, other.bot) != null) truce(room, other, actor.id, !close(room, actor.id));
+        } else {
+            if (!room.truces.remove(reverse)) throw new RuleException("No offer pending.");
+            if (accept) room.truces.add(new ThronesState.Truce(target, actor.id, room.round + TRUCE - 1));
+            room.events.add(actor.name + (accept ? " accepted" : " refused") + " a truce with " + other.name + ".");
+        }
+    }
+
+    long score(Room room, String id) {
+        Coalition pair = coalitionOf(room, id);
+        return pair == null ? greatSeats(room, id) : pair.members.stream().mapToLong(i -> greatSeats(room,i)).sum();
+    }
+
+    boolean close(Room room, String id) {
+        return room.rulesVersion >= 2 && !ThronesRules.NEUTRAL.equals(id) && !ThronesRules.isDead(id)
+            && score(room,id) >= (coalitionOf(room,id) == null ? SOLO : PAIR) - 1;
+    }
+
+    int call(Room room, String target) {
+        return room.rulesVersion >= 2 && coalitionOf(room,target) != null && score(room,target) >= CALL ? 1 : 0;
+    }
+
     void invite(Room room, House from, String toId, boolean royal) {
         House to = house(room, toId);
+        checkPair(room, from, to);
         if (from.id.equals(to.id)) throw new RuleException("Choose another house.");
         if (ThronesRules.isDead(from.id) || ThronesRules.isDead(to.id)) throw new RuleException("No one joins forces with the Dead.");
         if (!from.alive) throw new RuleException(from.name + " is no more.");
@@ -847,8 +1202,9 @@ final class ThronesGame {
             from.powerUsed = true;
         }
         room.invites.add(new Invite(from.id, to.id, royal));
+        room.access.alert(to.id,"offer");
         room.events.add(from.name + " invited " + to.name + (royal ? " to a Royal Wedding." : " to join forces."));
-        if (to.bot != null) respond(room, to, from.id, ThronesBot.acceptsInvitation(this, room, to, from, random));
+        if (room.clock.effectiveBot(to.id, to.bot) != null) respond(room, to, from.id, ThronesBot.acceptsInvitation(this, room, to, from, random));
     }
 
     void respond(Room room, House to, String fromId, boolean accept) {
@@ -879,6 +1235,7 @@ final class ThronesGame {
     }
 
     private void joinForces(Room room, House a, House b) {
+        checkPair(room, a, b);
         Coalition first = coalitionOf(room, a.id);
         Coalition second = coalitionOf(room, b.id);
         if (first == null && second == null) {
@@ -906,7 +1263,7 @@ final class ThronesGame {
         }
         coalition.members.remove(house.id);
         house.redWeddingTargets = new ArrayList<>(coalition.members);
-        house.oathbreakerUntil = room.round + ThronesRules.OATHBREAKER_ROUNDS;
+        house.oathbreakerUntil = room.round + (room.rulesVersion >= 2 ? PENALTY : ThronesRules.OATHBREAKER_ROUNDS);
         house.forged = false;
         if (coalition.members.size() < 2) room.coalitions.remove(coalition);
         room.invites.removeIf(invite -> invite.from.equals(house.id) || invite.to.equals(house.id));
@@ -945,7 +1302,8 @@ final class ThronesGame {
         if (sworn(room, house)) {
             String names = side(room, house).stream().filter(member -> member.forged).map(member -> member.name)
                 .collect(Collectors.joining(" and "));
-            room.events.add("Forged in winter: " + names + " fight as one. +1 on every die for the rest of the game.");
+            room.events.add("Forged in winter: " + names + " fight as one. +1 on "
+                + (room.riskBattles ? "their highest" : "every") + " die for the rest of the game.");
         } else {
             room.events.add(house.name + " fought the Dead. When a coalition partner does too, their bond is forged in winter.");
         }
@@ -970,17 +1328,18 @@ final class ThronesGame {
                 room.events.add("Wildfire! Green flame bursts beneath King's Landing.");
                 for (House enemy : enemiesAt(room, house)) loseUnits(room, enemy, 2, house);
                 Castle city = castleNamed(room, ThronesRules.KINGS_LANDING);
-                if (city != null && !friendly(room, house.id, city.owner)) city.units = Math.max(0, city.units - 2);
+                if (city != null && !peaceful(room, house.id, city.owner) && !friendly(room, house.id, city.owner)) city.units = Math.max(0, city.units - 2);
             }
             case "targaryen" -> {
                 if (house.attacked) throw new RuleException("Call the screamers before your first attack.");
                 house.screamers = true;
                 house.attacksLeft = 2;
-                room.events.add("Dothraki screamers ride with " + house.leader + ": two attacks this turn, +1 per die.");
+                room.events.add("Dothraki screamers ride with " + house.leader + ": two attacks this turn, +1 "
+                    + (room.riskBattles ? "on the highest die." : "per die."));
             }
             case "baratheon" -> {
                 House victim = house(room, target);
-                if (!victim.alive || victim.id.equals(house.id) || ThronesRules.isDead(victim.id)) {
+                if (peaceful(room, house.id, victim.id) || !victim.alive || victim.id.equals(house.id) || ThronesRules.isDead(victim.id)) {
                     throw new RuleException("Choose a living rival house.");
                 }
                 if (victim.heirIndex >= victim.heirs.size() - 1) {
@@ -991,17 +1350,18 @@ final class ThronesGame {
             }
             case "greyjoy" -> {
                 Castle castle = castleAt(room, house.x, house.y);
-                if (castle == null || friendly(room, house.id, castle.owner)) throw new RuleException("Stand at a castle to reave.");
+                if (castle == null || peaceful(room, house.id, castle.owner) || friendly(room, house.id, castle.owner)) throw new RuleException("Stand at a castle to reave.");
                 if (!(castle.port || map.nearWater(castle.x, castle.y, 2.0))) throw new RuleException("Only coastal castles can be reaved.");
-                if (castle.units > 1) throw new RuleException(castle.name + " is too well defended to reave.");
+                if (castle.units > (room.replenish ? 2 : 1)) throw new RuleException(castle.name + " is too well defended to reave.");
                 if (!enemiesAt(room, house).isEmpty()) throw new RuleException("An army defends " + castle.name + ".");
                 castle.owner = house.id;
+                offerHold(room, house, castle);
                 room.events.add("What is dead may never die! The ironborn reaved " + castle.name + ".");
             }
             case "tyrell" -> throw new RuleException("Offer a Royal Wedding from the Houses panel.");
             case "martell" -> {
                 House rival = house(room, target);
-                if (!rival.alive || rival.id.equals(house.id) || ThronesRules.isDead(rival.id)
+                if (peaceful(room, house.id, rival.id) || !rival.alive || rival.id.equals(house.id) || ThronesRules.isDead(rival.id)
                     || !same(house.x, house.y, rival.x, rival.y)) {
                     throw new RuleException("Challenge a leader whose army stands with yours.");
                 }
@@ -1051,16 +1411,24 @@ final class ThronesGame {
         if (actor.alive) return;
         List<House> order = turnOrder(room);
         if (room.turnIndex >= order.size()) {
+            // The turn that ended was the fallen house's, not that of the house now last in order.
             room.turnIndex = order.size() - 1;
-            advanceTurn(room);
+            nextTurn(room);
         } else {
             beginTurn(room);
             runComputerTurns(room);
         }
     }
 
+    /** Ends the active house's turn, which regroups if it can, and starts the next one. */
     void advanceTurn(Room room) {
+        finishAttack(room);
         if (!room.winners.isEmpty()) return;
+        regroup(room, current(room));
+        nextTurn(room);
+    }
+
+    private void nextTurn(Room room) {
         List<House> order = turnOrder(room);
         if (room.turnIndex + 1 < order.size()) {
             room.turnIndex += 1;
@@ -1096,10 +1464,14 @@ final class ThronesGame {
     }
 
     void beginTurn(Room room) {
+        finishAttack(room);
+        room.hold = null;
         House house = current(room);
         house.fell = false;
         house.moved = false;
         house.attacked = false;
+        house.breach = null;
+        house.pressed = false;
         house.attacksLeft = 1;
         house.movementRemaining = Math.max(0, house.movementMax - house.weary);
         house.weary = 0;
@@ -1136,7 +1508,7 @@ final class ThronesGame {
             if (!castle.owner.equals(house.id) || ThronesRules.isDead(house.id)) continue;
             castle.heldTurns += 1;
             if (castle.heldTurns % ThronesRules.MUSTER_EVERY_TURNS == 0
-                    && castle.units < ThronesRules.musterCap(castle.name, castle.kind)) {
+                    && castle.units < musterCap(room, castle)) {
                 castle.units += 1;
                 mustered += 1;
             }
@@ -1144,6 +1516,65 @@ final class ThronesGame {
         if (mustered > 0) {
             room.events.add(house.name + "'s castles mustered " + mustered + (mustered == 1 ? " new levy." : " new levies."));
         }
+    }
+
+    // ------------------------------------------------------------------ replenishing armies (see Reinforcements)
+
+    /** New games, before they start: armies of twice the size, the Dead's too, that can win units back. */
+    void useReplenishing(Room room) {
+        room.replenish = true;
+        for (House house : room.houses) house.units = house.initialUnits *= 2;
+    }
+
+    /** The most garrison a castle musters by itself, and never less than it started with. */
+    static int musterCap(Room room, Castle castle) {
+        int cap = ThronesRules.musterCap(castle.name, castle.kind);
+        return room.replenish ? Math.max(cap, castle.initialUnits) : cap;
+    }
+
+    /**
+     * The units a house wins back if its turn ends now: at a castle it or an ally holds, after no attack.
+     * Only an enemy it can see there prevents it, so a hidden one is never given away. The Dead grow by winning instead.
+     */
+    int regrouping(Room room, House house) {
+        if (!room.replenish || !house.alive || house.fell || house.attacked || ThronesRules.isDead(house.id)) return 0;
+        Castle castle = castleAt(room, house.x, house.y);
+        if (castle == null || !friendly(room, house.id, castle.owner)
+            || enemiesAt(room, house).stream().anyMatch(enemy -> !enemy.hidden)) return 0;
+        return Reinforcements.regroup(house.units, house.initialUnits);
+    }
+
+    private void regroup(Room room, House house) {
+        int back = regrouping(room, house);
+        if (back == 0) return;
+        house.units += back;
+        // Everyone reads the events, so a hidden army regroups in silence.
+        if (!house.hidden) {
+            room.events.add(house.leader + " regrouped at " + castleAt(room, house.x, house.y).name + " and won back " + units(back) + ".");
+        }
+    }
+
+    /** A captor with units to spare may leave some behind. The Dead the server plays never do. */
+    private static void offerHold(Room room, House captor, Castle castle) {
+        if (room.replenish && captor.units > 0 && !captor.ai) room.hold = new Reinforcements.Hold(captor.id, castle.id);
+    }
+
+    /** Leaves some of the army, or none, to hold the castle it has just captured. */
+    void hold(Room room, House house, int count) {
+        requireTurn(room, house);
+        if (room.hold == null || !room.hold.holderId.equals(house.id)) throw new RuleException("There is no captured castle to hold.");
+        if (count < 0 || count > house.units) throw new RuleException("Leave between 0 and " + house.units + " units.");
+        Castle castle = castleById(room, room.hold.castleId);
+        room.hold = null;
+        if (count == 0) return;
+        house.units -= count;
+        castle.units += count;
+        room.events.add(house.leader + " left " + units(count) + " to hold " + castle.name + ".");
+    }
+
+    Reinforcements.HoldView holdView(Room room, House house) {
+        if (house == null || room.hold == null || !room.hold.holderId.equals(house.id)) return null;
+        return new Reinforcements.HoldView(room.hold.castleId, castleById(room, room.hold.castleId).name, house.units);
     }
 
     void startRound(Room room) {
@@ -1164,6 +1595,9 @@ final class ThronesGame {
         }
         if (room.round >= ThronesRules.DRAGON_HATCH_ROUND) hatchDragons(room);
         if (room.round >= 2) drawFate(room);
+        if (WesterosRoutes.enabled(room)) {
+            for (House h : room.houses) if (ThronesRules.isDead(h.id)) h.units = Math.min(deadLimit(room),h.units);
+        }
         for (House house : room.houses) {
             if (house.alive && !house.onWay && house.visibleUntilRound < room.round) house.hidden = concealedIn(house.terrain);
         }
@@ -1299,17 +1733,62 @@ final class ThronesGame {
             List<String> ids = side.stream().map(member -> member.id).toList();
             String names = side.stream().map(member -> member.name).collect(Collectors.joining(" and "));
             boolean together = side.size() > 1;
-            if (endOfRound && room.castles.stream().allMatch(castle -> ids.contains(castle.owner))) {
+            if (room.rulesVersion < 2 && endOfRound && room.castles.stream().allMatch(castle -> ids.contains(castle.owner))) {
                 declare(room, ids, names + (together ? " hold" : " holds") + " every castle in the realm and "
                     + (together ? "win together!" : "wins!"));
                 return;
             }
+            if (room.rulesVersion >= 2 && house.oathbreakerUntil >= room.round) continue;
             if (!deadAlive && living.stream().allMatch(other -> ids.contains(other.id))) {
                 declare(room, ids, names + (together ? " are" : " is") + " the last standing and "
                     + (together ? "win together!" : "wins!"));
                 return;
             }
         }
+        if (!endOfRound || room.rulesVersion < 2) return;
+        long best = 0;
+        List<House> winners = List.of();
+        for (House h : living) {
+            List<House> team = side(room, h);
+            if (team.stream().anyMatch(m -> m.oathbreakerUntil >= room.round)
+                || !team.stream().map(m -> m.id).sorted().findFirst().orElseThrow().equals(h.id)) continue;
+            long seats = score(room,h.id);
+            if (seats < (team.size() == 1 ? SOLO : PAIR) || seats < best) continue;
+            winners = seats == best ? List.of() : team;
+            best = seats;
+        }
+        if (!winners.isEmpty()) declare(room, winners.stream().map(m -> m.id).toList(),
+            winners.stream().map(m -> m.name).collect(Collectors.joining(" and ")) + " won with " + best + " great seats.");
+        else if (WesterosRoutes.council(room) && room.round >= COUNCIL_ROUND) greatCouncil(room, living, deadIds);
+    }
+
+    /**
+     * The side missing the fewest great seats (of 4 alone, or 6 for two allies) is crowned. Ties go
+     * to more castles per house, then more gold per house, then the earlier turn. Oathbreakers are
+     * passed over unless nobody else is left. The Dead take the realm if they hold more great seats.
+     */
+    private void greatCouncil(Room room, List<House> living, List<String> deadIds) {
+        List<List<House>> sides = new ArrayList<>();
+        for (String id : room.turnOrderIds) {
+            House h = house(room, id);
+            if (living.contains(h) && sides.stream().noneMatch(team -> team.contains(h))) sides.add(side(room, h));
+        }
+        List<List<House>> loyal = sides.stream()
+            .filter(team -> team.stream().noneMatch(m -> m.oathbreakerUntil >= room.round)).toList();
+        List<House> crowned = (loyal.isEmpty() ? sides : loyal).stream().min(Comparator
+            .<List<House>>comparingLong(team -> (team.size() == 1 ? SOLO : PAIR) - score(room, team.get(0).id))
+            .thenComparingDouble(team -> -castlesHeld(room, team) / (double) team.size())
+            .thenComparingDouble(team -> -team.stream().mapToInt(m -> m.gold).sum() / (double) team.size()))
+            .orElseThrow();
+        long seats = score(room, crowned.get(0).id);
+        long dead = deadIds.stream().mapToLong(id -> greatSeats(room, id)).sum();
+        if (dead > seats) {
+            declare(room, deadIds, "The Great Council never meets. The Dead hold " + dead + " great seats: winter wins.");
+            return;
+        }
+        declare(room, crowned.stream().map(m -> m.id).toList(), "The Great Council crowns "
+            + crowned.stream().map(m -> m.name).collect(Collectors.joining(" and ")) + " with " + seats
+            + (seats == 1 ? " great seat." : " great seats."));
     }
 
     long castlesHeld(Room room, List<House> side) {

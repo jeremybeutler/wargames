@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0e151c">
+<title>Siegeworks · Stronghold battles</title>
+<link rel="stylesheet" href="siege.css">
+</head><body>
+<main>
+<header><a href="/" aria-label="Back to campaigns">‹</a><h1>Siegeworks</h1><span id="name"></span><time>2:30</time><button id="pause" disabled>Pause</button></header>
+<section id="field">
+<canvas width="768" height="1536" aria-label="Two lanes. The stronghold is above the bridges, the attacking camp is below."></canvas>
+<div id="call" role="status"></div>
+<div id="modal" hidden><small id="result"></small><h2 id="verdict"></h2><p id="detail"></p>
+<button id="resume" class="gold">Resume</button><button class="gold" id="again">Rematch</button>
+<button id="back">Choose stronghold</button></div>
+</section>
+<aside id="brief">
+<small>Battle demo &nbsp; / &nbsp; Solo vs bot</small>
+<h2>Choose a stronghold</h2>
+<div id="maps"></div>
+<h3 id="trait"></h3><p id="rule"></p>
+<div id="roles"><button data-side="1">Attack</button><button data-side="0">Defend</button></div>
+<p id="goal"></p>
+<button class="gold" id="begin">Begin siege</button>
+<p id="how">Drag a card to a road, or pick a card and tap a lane. Supply refills over time. Use your special order when it glows.</p>
+</aside>
+<aside id="command">
+<div class="side"><small id="you"></small><span id="score"></span></div>
+<div class="meter"><label>Supply <b id="amount"></b></label><div><i></i></div></div>
+<div id="cards"></div>
+<div class="note"><p id="hint"></p><div id="next"></div></div>
+<button id="power"></button>
+<div id="lanes"><button data-lane="0">West lane</button><button data-lane="1">East lane</button></div>
+<p id="tips">Keys 1–4 select troops. Space selects your special order. Use ← or → to deploy.</p>
+<button id="restart">Restart battle</button>
+</aside>
+</main>
+<script type="module" src="siege.mjs"></script>
+</body></html>

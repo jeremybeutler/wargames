@@ -1,0 +1,86 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;--gold:#ffda8a;--line:#a88a554f;--blue:#87d8ff}
+body{margin:0;background:#0a1016;color:#fff6e5;font:15px/1.45 system-ui,sans-serif}
+body:before{content:"";position:fixed;inset:0;background:linear-gradient(#071320a8,#060b11ed),url(fields.png) center/cover;filter:blur(14px);z-index:-1}
+main{height:100dvh;max-width:1320px;margin:auto;padding:0 18px 16px;display:grid;grid-template-columns:1fr min(42vw,64dvh) 1fr;grid-template-rows:65px 1fr;gap:0 18px}
+header,.meter,.note,.side{display:flex;align-items:center;gap:12px}
+header{grid-column:1/-1;min-width:0}
+h1,h2,h3,p{margin:0}
+h1,h2,h3,button,#name{font-family:Georgia,serif}
+h1{font-size:19px;letter-spacing:4px;text-transform:uppercase;color:var(--gold)}
+h2{font-size:clamp(20px,2vw,29px);line-height:1.1}
+h3{font-size:18px;color:var(--gold);margin-top:4px}
+header a{font:34px Georgia;text-decoration:none;color:var(--gold);padding-right:6px}
+#name{font-size:19px;flex:1;text-align:center;white-space:nowrap}
+time{font:bold 22px monospace;letter-spacing:1px}
+time.rush{color:#ff9765}
+button{min-height:42px;font-size:16px;cursor:pointer;color:inherit;background:linear-gradient(#263440,#17212c);border:1px solid #62717b;border-radius:8px;padding:8px 13px;touch-action:manipulation}
+button:disabled{cursor:default;opacity:.54}
+button:hover:enabled,button:focus-visible{border-color:#fff5b3;filter:brightness(1.15)}
+button:active:enabled{transform:translateY(2px)}
+button.gold,button[aria-pressed=true]:not(.card){background:linear-gradient(#ffe8a6,#e0a552);color:#291b0e;border-color:#fff4c1;text-shadow:0 1px #ffffff66;font-weight:bold}
+small{color:var(--gold);text-transform:uppercase;letter-spacing:1.8px;font:bold 10px/1.3 system-ui}
+p{color:#c8d2da;font-size:14px}
+#brief,#command,#modal{padding:clamp(12px,1.6vw,24px);min-height:0;overflow:auto;scrollbar-width:thin;background:linear-gradient(145deg,#1d2b35f7,#0d141cf7);border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 30px #0006;display:flex;flex-direction:column;gap:12px;align-self:center;max-height:100%}
+#brief{grid-area:2/1}
+#command{grid-area:2/3}
+#field{position:relative;grid-area:2/2;border-radius:14px;box-shadow:0 0 0 2px #bf965c,0 15px 60px #000b;overflow:hidden;min-height:0;isolation:isolate}
+canvas{display:block;width:100%;height:100%;cursor:crosshair;touch-action:none}
+#maps,#roles,#lanes,#cards{display:grid;gap:7px;grid-template-columns:1fr 1fr}
+#maps{grid-template-columns:repeat(3,1fr)}
+#maps button{height:clamp(92px,15dvh,152px);background:linear-gradient(transparent 25%,#060d16e6 90%),url(fields.png) var(--col) top/300% auto;display:flex;align-items:flex-end;justify-content:center;border:2px solid #53606a;font:bold 13px/1.15 Georgia;padding:7px 2px;color:white;text-shadow:0 2px 3px black}
+#maps button[aria-pressed=true],.card[aria-pressed=true]{border-color:var(--gold);box-shadow:0 0 0 1px #ffc960,0 0 16px #ffc96044}
+#roles button{min-height:40px}
+#goal{color:white}
+#how,#tips{font-size:12px;color:#b5bec5}
+#begin{min-height:50px;font-size:20px}
+.side{justify-content:space-between;font-size:12px}
+.side small{color:var(--blue)}
+.meter label{font-size:13px;white-space:nowrap}
+.meter b{color:#e8baff}
+.meter>div{background:#080f16;flex:1;height:14px;box-shadow:inset 0 0 0 1px #54606b;border-radius:3px;overflow:hidden;position:relative}
+.meter i{display:block;height:100%;background:linear-gradient(#f1adff,#a045da)}
+.meter>div:after{content:'';position:absolute;inset:0;background:repeating-linear-gradient(90deg,transparent 0 calc(10% - 2px),#130c21aa calc(10% - 2px) 10%)}
+.card{position:relative;min-width:0;overflow:hidden;padding:0;border:2px solid #687789;box-shadow:0 4px 6px #0005;height:clamp(82px,15dvh,156px);transition:border-color .15s}
+.card i,#next i{display:block;position:absolute;inset:0;background:url(units.png) var(--x) var(--y)/300% 200% no-repeat}
+.card b{position:absolute;top:3px;left:3px;color:white;background:#7626af;border:1px solid #f0ceff;border-radius:50%;width:24px;height:24px;font:700 15px/22px system-ui}
+.card strong{position:absolute;inset:auto 0 0;padding:15px 0 4px;font-size:15px;background:linear-gradient(transparent,#07101afa 72%);text-shadow:0 2px 3px black}
+.card{touch-action:none;user-select:none}
+.card.poor{filter:grayscale(.85);opacity:.65}
+.note{min-height:55px;justify-content:space-between}
+#hint{font-size:13px}
+#next{position:relative;width:45px;height:45px;flex:none;text-align:center}
+#next i{border-radius:5px}
+#next:after{content:'NEXT';position:absolute;bottom:0;left:0;right:0;font:bold 10px system-ui;background:#000b}
+#power{color:#ffe194;border-color:#b68a40}
+#power:not(:disabled){box-shadow:0 0 14px #ffbb413a}
+#lanes button{font-weight:bold;color:#cceeff;background:linear-gradient(#225580,#153350);border-color:#6cb7ed}
+#restart{font:13px system-ui;min-height:34px}
+#call{position:absolute;left:50%;top:41%;transform:translate(-50%,-50%);pointer-events:none;background:#091421e8;color:var(--gold);border:1px solid #ddbb78;border-radius:6px;padding:8px 16px;text-align:center;min-width:58%;font:bold 17px Georgia}
+#call:empty,[hidden]{display:none!important}
+#modal{position:absolute;inset:0;margin:auto;width:min(88%,350px);height:fit-content;text-align:center;z-index:4}
+body:not(.setup) #maps,body:not(.setup) #roles,body:not(.setup) #begin,body:not(.setup) #brief h2{display:none}
+body.setup #restart{display:none}
+@media(max-width:940px),(max-height:580px){
+ main{max-width:610px;padding:0 8px max(6px,env(safe-area-inset-bottom));grid-template-columns:1fr;grid-template-rows:44px minmax(0,1fr) auto;gap:6px;height:100dvh;min-height:500px;position:relative}
+ header{gap:8px}
+ header button{font-size:14px;padding:5px 9px;min-height:34px}
+ h1,#tips,#restart,.side{display:none}
+ #name{font-size:17px;text-align:left}
+ #field{grid-area:2/1}
+ #command{grid-area:3/1;gap:6px;padding:5px 0 0;border:none;box-shadow:none;background:transparent;display:grid;grid-template-columns:1fr auto;grid-template-rows:34px auto auto}
+ .meter{gap:6px}
+ #power{grid-area:1/2;font-size:14px;min-height:34px;padding:4px 10px}
+ #cards{grid-column:1/-1;grid-template-columns:repeat(4,1fr)}
+ .card{height:clamp(64px,11.8dvh,114px)}
+ .card strong{font-size:13px}
+ #lanes{grid-column:1/-1}
+ #lanes button{min-height:38px;padding:5px}
+ .note{min-height:0;position:absolute;bottom:2%;left:4%;right:4%;pointer-events:none;display:none}
+ .setup #field{grid-row:2/4;filter:brightness(.53)}
+ .setup #command,body:not(.setup) #brief{display:none}
+ .setup #brief{grid-area:2/1/4/2;position:relative;align-self:center;margin:10px auto;max-width:410px;max-height:96%;padding:17px;gap:10px}
+ #maps button{height:clamp(90px,18dvh,160px)}
+ #call{font-size:14px;width:80%}
+}
+@media(max-height:650px){#brief{gap:5px!important}#maps button{height:78px}#how,#rule,#goal{font-size:12px}}

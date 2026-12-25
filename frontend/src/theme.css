@@ -70,3 +70,13 @@ html, body { background: var(--cine-void); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }
+
+/*
+ * Phones: tapping Next quickly must not count as a double-tap zoom, and iPhones zoom into any
+ * text box under 16px and stay there. Pinch zoom still works.
+ */
+html, body, button, a, label, summary, [role='dialog'] { touch-action: manipulation; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+@media (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']), select, textarea { font-size: 16px !important; }
+}
