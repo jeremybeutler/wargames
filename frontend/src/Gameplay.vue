@@ -26,7 +26,8 @@ import TroubleCard from './TroubleCard.vue'
 import PartyPanel from './PartyPanel.vue'
 import { arrived, party, partyName, useParty } from './party'
 
-const emit = defineEmits(['open-map-editor', 'open-thrones', 'open-vesper'])
+import { loadSeats as saturnineSeats, waiting as saturnineWaiting } from './saturnine/store.js'
+const emit = defineEmits(['open-map-editor', 'open-thrones', 'open-vesper', 'open-saturnine'])
 const roster = [
   { id: 'frodo', name: 'Frodo', team: 'Free Peoples', army: 'Hobbits', units: 2, start: 'Hobbiton', initial: 'F' },
   { id: 'theoden', name: 'Théoden', team: 'Free Peoples', army: 'Riders of Rohan', units: 3, start: 'Edoras', initial: 'T' },
@@ -81,12 +82,15 @@ const CAMPAIGN_CHOICES = [
     blurb: 'Great houses join forces to hold the whole realm, and must survive the Long Night when the Dead march south.' },
   { id: 'vesper', name: 'The Vesper War', setting: 'Deep space · 3D', players: '1–8 fleets · solo or teams',
     blurb: 'Six lamps light every road between the stars. Four fleets have sworn to put them out, and four to keep them burning.' },
+  { id: 'saturnine', name: 'The Horus Heresy: Saturnine', setting: 'Isstvan V', players: '1–6 players · online or one screen',
+    blurb: 'Command painted miniatures on a living 3D tabletop. Seven battles, from the drop to the last ship out.' },
 ]
 function chooseCampaign(id) {
   error.value = ''
   notice.value = ''
   if (id === 'thrones') emit('open-thrones', '')
   else if (id === 'vesper') emit('open-vesper', '')
+  else if (id === 'saturnine') emit('open-saturnine')
   else currentView.value = 'wotr-home'
 }
 const joinCode = ref('')
@@ -693,7 +697,7 @@ function refreshSavedSessions() {
   })).sort((left, right) => left.code.localeCompare(right.code) || left.name.localeCompare(right.name))
 }
 
-/** The latest seats on this device in either campaign, newest first, for the start page. */
+/** The latest seats on this device in every campaign, newest first, for the start page. */
 const recentGames = computed(() => {
   if (currentView.value !== 'home') return []
   const saved = (key, campaign, query) => {
@@ -701,11 +705,13 @@ const recentGames = computed(() => {
     try { seats = JSON.parse(localStorage.getItem(key) || '[]') } catch { /* private mode */ }
     return (Array.isArray(seats) ? seats : []).filter(seat => seat?.code && seat?.seatId).slice(-3).reverse().map(seat => ({ ...seat, campaign, query }))
   }
-  const ring = savedSessions.value.length ? readSavedSeats() : []
+  const ring = savedSessions.value.length ? readSavedSeats() : [], saturnine = saturnineWaiting()
   return [...ring.slice(-3).reverse().map(seat => ({ ...seat, campaign: 'War of the Ring', query: 'game' })),
     ...saved('thrones-saved-seats', 'The Iron Throne', 'thrones'), ...saved('vesper-saved-seats', 'The Vesper War', 'vesper')]
     .map(seat => ({ ...seat, name: seat.seatId.charAt(0).toUpperCase() + seat.seatId.slice(1),
       href: `/?${seat.query}=${encodeURIComponent(seat.code)}&seat=${encodeURIComponent(seat.seatId)}` }))
+    .concat(saturnineSeats().slice(-3).reverse().map(seat => ({ name: seat.kind === 'campaign' ? 'Campaign' : 'Battle', campaign: 'Saturnine', code: seat.code, href: `/?saturnine=${seat.code}&seat=${seat.seat}` })))
+    .concat(saturnine ? [{ name: saturnine.title, campaign: 'Saturnine', code: saturnine.text, href: '/?saturnine=1' }] : [])
 })
 
 function setGameAddress(gameCode, seatId) {
@@ -844,6 +850,10 @@ async function findGame() {
     const wanted = joinCode.value.trim().toUpperCase()
     // One Join box serves every campaign: Iron Throne codes open that game instead.
     const lookup = await apiRequest(`/api/game-codes/${encodeURIComponent(wanted)}`)
+    if (lookup.type === 'saturnine') {
+      emit('open-saturnine', wanted)
+      return
+    }
     if (lookup.type === 'iron-throne') {
       emit('open-thrones', wanted)
       return
@@ -3498,6 +3508,9 @@ onBeforeUnmount(() => {
 .campaign-choice-vesper .campaign-choice-art { background: radial-gradient(circle at 46% 50%, #fff3c9 0 2%, #f2b85a 5%, transparent 24%), radial-gradient(ellipse at 40% 60%, #5a3aa0aa, transparent 60%), linear-gradient(120deg, #0a0d1c, #1c1238 55%, #07131f); }
 .campaign-choice-vesper { border-color: #4a3f86; }
 .campaign-choice-vesper:hover, .campaign-choice-vesper:focus-visible { border-color: #a98bff; box-shadow: 0 0 26px rgba(140,110,255,.3); }
+.campaign-choice-saturnine .campaign-choice-art { background-image: linear-gradient(90deg, transparent 60%, rgba(10,9,12,.9)), url('/map-assets/saturnine/card.webp'); }
+.campaign-choice-saturnine { border-color: #6d5330; }
+.campaign-choice-saturnine:hover, .campaign-choice-saturnine:focus-visible { border-color: #d8ab58; box-shadow: 0 0 26px rgba(216,171,88,.28); }
 .campaign-choice-thrones { border-color: #6e2a20; }
 .campaign-choice-thrones:hover, .campaign-choice-thrones:focus-visible { border-color: #b3342b; box-shadow: 0 0 26px rgba(179,52,43,.3); }
 .campaign-choice-copy { display: grid; align-content: center; gap: 4px; padding: 14px 16px; }

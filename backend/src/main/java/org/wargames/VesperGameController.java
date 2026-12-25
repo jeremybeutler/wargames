@@ -546,7 +546,7 @@ public class VesperGameController implements PartyTable {
         GameSession session = games.findById(code.toUpperCase(Locale.ROOT))
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Game code not found."));
         if (!GameSession.VESPER_WAR.equals(session.getGameType())) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "That code is for another campaign.");
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "That code is for a game of " + session.campaignName() + ".");
         }
         try {
             return json.readValue(session.getState(), Room.class);

@@ -20,12 +20,24 @@ public class GameSession {
     @Column(nullable = false)
     private String state;
 
-    /** Which game the state belongs to: null for War of the Ring (and rows saved before this), or IRON_THRONE. */
+    /** Which game the state belongs to: null for War of the Ring (and rows saved before this), IRON_THRONE or SATURNINE. */
     @Column(length = 20)
     private String gameType;
 
     public static final String IRON_THRONE = "iron-throne";
     public static final String VESPER_WAR = "vesper-war";
+    public static final String SATURNINE = "saturnine";
+
+    /** What players call the campaign this session belongs to. War of the Ring sessions have no type. */
+    public String campaignName() {
+        return switch (gameType == null ? "" : gameType) {
+            case "" -> "War of the Ring";
+            case IRON_THRONE -> "The Iron Throne";
+            case VESPER_WAR -> "The Vesper War";
+            case SATURNINE -> "Saturnine";
+            default -> "another campaign";
+        };
+    }
 
     protected GameSession() {}
 
