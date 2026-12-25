@@ -10,6 +10,7 @@ const props = defineProps({
   risk: Boolean,
   /** Armies win units back and captors can leave some behind. */
   replenish: Boolean,
+  growth: Boolean,
 })
 const emit = defineEmits(['close', 'rules'])
 
@@ -69,8 +70,12 @@ const STEPS = computed(() => {
     steps[5] = { ...steps[5], text: `${steps[5].text} An attack that takes the Ring-bearer's last unit can't also take their life.` }
   }
   if (props.replenish) {
-    steps[1] = { ...steps[1], tip: 'Running low? End a turn on a stronghold your side holds, without attacking, to win back 2 units.' }
+    steps[1] = { ...steps[1], tip: 'Running low? End a turn on a stronghold your side holds, without attacking, to gain up to 2 units.' }
     steps[4] = { ...steps[4], tip: 'Choose how many units stay to hold what you take. Garrisons win back a unit every second round.' }
+  }
+  if (props.growth) {
+    steps[1].tip = 'Regroup at a friendly stronghold instead of attacking to gain up to 2 units. Except for Frodo, army limits rise by 1 in rounds 3, 5, 7 and 9.'
+    steps[4].tip = 'Reinforce a friendly stronghold instead of regrouping. You leave troops there permanently, reveal your army and end your turn.'
   }
   if (!props.fires) return steps
   if (!props.risk) steps[3] = { ...steps[3], text: 'After a normal march, attack an enemy or stronghold at your destination. Roll a die per unit. The defender wins ties. The loser loses one unit.' }
@@ -85,8 +90,8 @@ const STEPS = computed(() => {
     title: 'Race to the beacons',
     text: 'Tap Weathertop, Amon Hen or Black Gate to plan a march. The first party to light a beacon reveals its position and ends its turn. Each beacon burns once.',
     tip: shadow.value
-      ? 'Rally 2 units or add up to 3 burden to draw the Eye toward the Ring-bearer.'
-      : 'Rally 2 units or remove up to 3 burden. An ally can light the fire while the Ring-bearer stays hidden.',
+      ? 'Rally up to 2 units or add up to 3 burden to draw the Eye toward the Ring-bearer.'
+      : 'Rally up to 2 units or remove up to 3 burden. An ally can light the fire while the Ring-bearer stays hidden.',
   })
   return steps
 })

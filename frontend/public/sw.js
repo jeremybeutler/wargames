@@ -1,7 +1,7 @@
 // No fetch handler or cache. Only deliver opt-in messages.
 const messages = {
   turn: 'Your turn', minute: 'One minute left', attack: 'You were attacked',
-  offer: 'A diplomatic offer arrived', cover: 'A stand-in took over', over: 'Game over'
+  offer: 'A diplomatic offer arrived', cover: 'A stand-in took over', over: 'Game over', party: 'Your party has a new game'
 }
 self.addEventListener('push', event => event.waitUntil((async () => {
   const {type,url} = event.data.json()

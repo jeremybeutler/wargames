@@ -86,6 +86,51 @@ class ReplenishTest {
         }
 
         @Test
+        void growthRequiresRegroupingAndStopsAtFourExtra() {
+            var room = room();
+            var army = current(room);
+            room.round = 9;
+            assertEquals(0, GameSessionController.regrouping(room, army));
+            room.armyGrowth = true;
+            for (int round = 1; round <= 12; round++) {
+                room.round = round;
+                assertEquals(6 + Math.min(4, (round - 1) / 2), GameSessionController.capacity(room, army));
+                assertEquals(4, GameSessionController.capacity(room, party(room, "frodo")));
+            }
+            assertEquals(6, army.units);
+            assertEquals(2, GameSessionController.view(room, "theoden").regroup());
+            GameSessionController.advanceTurn(room);
+            assertEquals(8, army.units);
+            assertEquals(6, army.initialUnits);
+        }
+
+        @Test
+        void reinforcementEndsTheTurnWithoutRegroupingOrWithdrawing() {
+            var room = room();
+            var army = current(room);
+            assertThrows(ResponseStatusException.class, () -> GameSessionController.reinforce(room, army, 1));
+            room.armyGrowth = true;
+            army.moved = true;
+            GameSessionController.advanceIfNoActions(room);
+            assertEquals(army, current(room));
+            assertNotNull(GameSessionController.view(room, army.id).reinforce());
+            assertNull(GameSessionController.view(room, "saruman").reinforce());
+            for (int invalid : List.of(-1, 0, 7))
+                assertThrows(ResponseStatusException.class, () -> GameSessionController.reinforce(room, army, invalid));
+            var enemy = party(room, "saruman");
+            at(enemy, 40, 40);
+            assertThrows(ResponseStatusException.class, () -> GameSessionController.reinforce(room, army, 1));
+            enemy.hidden = true;
+            army.hidden = true;
+            GameSessionController.reinforce(room, army, 2);
+            assertEquals(4, army.units);
+            assertEquals(6, room.objectives.get(0).units);
+            assertFalse(army.hidden);
+            assertEquals(enemy, current(room));
+            assertThrows(ResponseStatusException.class, () -> GameSessionController.reinforce(room, army, 1));
+        }
+
+        @Test
         void everyArmyAndGarrisonStartsTwiceTheSize() {
             GameSessionController.Room room = room();
             assertEquals(List.of(4, 6, 6), room.parties.stream().map(party -> party.units).toList());

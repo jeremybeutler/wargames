@@ -9,6 +9,8 @@ function continueMarch(point) {
 }
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { HOUSES, houseColor, houseInk, houseText, isDead, sigil, PLACE_KINDS_WITH_LABELS } from './houses.js'
+import PartyPanel from '../PartyPanel.vue'
+import { party, partyName, useParty } from '../party'
 import TableTalk from '../TableTalk.vue'
 import TroubleCard from '../TroubleCard.vue'
 import CampaignChoice from '../CampaignChoice.vue'
@@ -45,7 +47,7 @@ const error = ref('')
 const notice = ref('')
 const busy = ref(false)
 const joinCode = ref(props.initialCode || '')
-const playerName = ref('')
+const playerName = ref(partyName())
 const hostName = ref('')
 // Table talk for the game, chosen by the host: off, text, voice or both.
 const chatMode = ref('text')
@@ -86,6 +88,13 @@ const active = computed(() => houses.value.find(house => house.id === game.value
 const isHost = computed(() => Boolean(game.value?.host))
 const isMyTurn = computed(() => !game.value?.clock?.paused && !game.value?.clock?.covered && !game.value?.clock?.finishing && game.value?.status === 'campaign' && Boolean(own.value) && game.value.activeHouse === own.value.id)
 const over = computed(() => game.value?.status === 'over')
+// The end screen waits for the last battle, and can be put away to look at the map.
+const endDismissed = ref('')
+const endShown = computed(() => over.value && !battleShown.value && endDismissed.value !== game.value.code)
+const ending = computed(() => !own.value ? { eyebrow: 'The war is over', title: 'The realm is decided' }
+  : (game.value.winners || []).includes(own.value.id) ? { eyebrow: 'Victory', title: `${own.value.name} prevails` } : { eyebrow: 'Defeat', title: `${own.value.name} falls short` })
+useParty(() => game.value && (over.value || ['seat', 'lobby'].includes(view.value)) ? { kind: 'thrones', code: game.value.code, seat: seat.value } : null)
+watch(() => party.view?.next?.code, next => { if (next) endDismissed.value = '' })
 
 function house(id) {
   return houses.value.find(item => item.id === id)
@@ -837,7 +846,7 @@ function show(gameView) {
   if (view.value === 'game' && !isHost.value) {
     let seen = true
     try { seen = Boolean(localStorage.getItem(guideKey())) } catch { /* private mode */ }
-    if (!seen && !guideOpen.value) openGuide()
+    if (!seen && !guideOpen.value && gameView.status !== 'over') openGuide()
   }
   if (gameView.longNight && !sessionNumber(`thrones-longnight-${gameView.code}`)) {
     setSession(`thrones-longnight-${gameView.code}`, 1)
@@ -1270,7 +1279,20 @@ onBeforeUnmount(() => {
 
     <div v-if="error" class="message error" role="alert">{{ error }}<button type="button" aria-label="Dismiss" @click="error = ''">×</button></div>
     <div v-if="notice" class="message notice" role="status">{{ notice }}<button type="button" aria-label="Dismiss" @click="notice = ''">×</button></div>
-    <div v-if="over" class="victory" role="status">{{ game.winnerText }}</div>
+    <div v-if="over" class="victory" role="status">{{ game.winnerText }}<button v-if="!endShown" class="ghost-button" type="button" @click="endDismissed = ''">What next?</button></div>
+    <div v-if="endShown" class="backdrop end-screen">
+      <section class="guide" role="dialog" aria-modal="true" aria-labelledby="end-title">
+        <div class="guide-art castle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V9l3 3 2-7 3 6 3-6 2 7 3-3v12z" /></svg></div>
+        <p class="eyebrow">{{ ending.eyebrow }} · Round {{ game.round }}</p>
+        <h2 id="end-title">{{ ending.title }}</h2>
+        <p>{{ game.winnerText }}</p>
+        <PartyPanel @exit="backToMenu" />
+        <div class="end-actions">
+          <button class="action-button" type="button" @click="endDismissed = game.code">View the map</button>
+          <button class="action-button" type="button" @click="backToMenu">Back to start page</button>
+        </div>
+      </section>
+    </div>
 
     <!-- first-game guide -->
     <div v-if="guideOpen" class="backdrop" @click.self="closeGuide">
@@ -1475,6 +1497,7 @@ onBeforeUnmount(() => {
         <p class="eyebrow">GAME {{ game.code }} · HOSTED BY {{ game.hostName.toUpperCase() }}</p>
         <h1>Choose your house</h1>
       </div>
+      <PartyPanel @exit="backToMenu" />
       <div class="house-grid">
         <p v-if="modern">{{ goalText }}</p>
         <button v-for="item in lobbyHouses" :key="item.id" type="button" class="house-tile"
@@ -1506,6 +1529,7 @@ onBeforeUnmount(() => {
         <p class="hint">Players open this app, choose <b>The Iron Throne</b>, and enter the code. {{ claimedCount }} of 7 houses claimed. {{ council ? 'Great Council · 12 rounds.' : linked ? 'Classic · One stop per march.' : '' }}</p>
         <button class="action-button inline" type="button" @click="copyLink">Copy join link</button>
       </div>
+      <PartyPanel @exit="backToMenu" />
       <div class="house-grid">
         <div v-for="item in lobbyHouses" :key="item.id" class="house-tile static" :class="{ taken: item.claimed, mine: item.id === game.ownHouseId }"
           :style="houseStyle(item.id)">
@@ -1884,6 +1908,11 @@ onBeforeUnmount(() => {
 .message button { border: 0; background: none; color: inherit; font-size: 18px; cursor: pointer; }
 .message.error { background: #3d1f1c; color: #f3c3b6; border-bottom: 1px solid #8e4a3c; }
 .message.notice { background: #222a1f; color: #d7dfbd; border-bottom: 1px solid #5d6e4f; }
+.end-screen { overflow-y: auto; }
+.end-screen .guide { width: min(100%, 500px); }
+.end-actions { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+.end-actions button { flex: 1 1 150px; min-height: 44px; margin: 0; }
+.victory button { margin-left: 12px; min-height: 36px; }
 .victory { padding: 12px 16px; color: #fbe7a6; text-align: center; border-bottom: 1px solid #b38a3c; }
 .eyebrow { margin: 0; color: #b4a88f; font-size: 9px; font-weight: 700; letter-spacing: 1.5px; }
 h1, h2 { font-family: 'Cinzel', 'Barlow Condensed', serif; font-weight: 600; color: #f4e9cc; }

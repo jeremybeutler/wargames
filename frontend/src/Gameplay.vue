@@ -23,6 +23,8 @@ import QRCode from 'qrcode'
 import TableTalk from './TableTalk.vue'
 import { fromHere, march, pickWay, svgPoints, wildTrack } from './march.js'
 import TroubleCard from './TroubleCard.vue'
+import PartyPanel from './PartyPanel.vue'
+import { arrived, party, partyName, useParty } from './party'
 
 const emit = defineEmits(['open-map-editor', 'open-thrones', 'open-vesper'])
 const roster = [
@@ -89,7 +91,7 @@ function chooseCampaign(id) {
 }
 const joinCode = ref('')
 const code = ref('')
-const playerName = ref('')
+const playerName = ref(partyName())
 const hostName = ref('')
 const mapWidthMiles = ref(1200)
 const revised = ref(false)
@@ -386,7 +388,10 @@ const pressing = computed(() => (isMyTurn.value && !game.value?.winner && !clash
 const holding = computed(() => (isMyTurn.value && !game.value?.winner && !clash.value && game.value?.hold) || null)
 // Bigger armies that win units back (newer games); the server says how many the active player would.
 const replenish = computed(() => Boolean(game.value?.replenish))
-const endTurnLabel = computed(() => (game.value?.regroup ? `End turn · win back ${game.value.regroup}` : 'End turn'))
+const reinforcing = ref(false)
+watch(() => [game.value?.code, game.value?.round, game.value?.reinforce?.castleId].join('/'), () => { reinforcing.value = false })
+const canReinforce = computed(() => isMyTurn.value && !movementMode.value && !clash.value && game.value?.reinforce)
+const endTurnLabel = computed(() => (game.value?.regroup ? `End turn · gain ${game.value.regroup}` : 'End turn'))
 const contactTargets = computed(() => {
   if (!ownParty.value || !isMyTurn.value) return []
   const defenders = visibleParties.value.filter(party =>
@@ -1381,7 +1386,7 @@ async function showGameFromUrl() {
   } catch {
     // No session storage; fall back to the address bar only.
   }
-  if (!seatId) return
+  if (!seatId) return arrived ? findGame() : undefined
   try {
     await openSeat(normalizedCode, seatId)
   } catch (loadError) {
@@ -1803,6 +1808,17 @@ watch(error, text => {
   if (text) errorTimer = window.setTimeout(() => { error.value = '' }, 8000)
 })
 
+// ---------- The party: who is staying for another game, and which one ----------
+useParty(() => !game.value ? null : game.value.winner || ['seat', 'lobby'].includes(currentView.value)
+  ? { kind: 'games', code: game.value.code, seat: currentSeat.value } : null)
+watch(() => party.view?.next?.code, next => { if (next) victoryDismissed.value = '' })
+// Friends pick characters at the same moment, so keep the open seats fresh while this player chooses.
+watch(() => JSON.stringify(party.view?.members), async () => {
+  if (currentView.value !== 'seat' || !game.value) return
+  const wanted = game.value.code, room = await apiRequest(`/api/games/${encodeURIComponent(wanted)}`).catch(() => null)
+  if (room?.status === 'lobby' && currentView.value === 'seat' && game.value?.code === wanted) game.value = room
+})
+
 // ---------- Victory screen: the end of the war, shown once a game is won ----------
 const victoryDismissed = ref('')
 const victoryScreen = computed(() => {
@@ -1979,7 +1995,7 @@ function toggleFollow() {
 }
 let glideTimer = 0
 // A player's first campaign opens on the tutorial.
-watch(() => game.value?.status === 'campaign' && Boolean(game.value?.ownCharacterId), playing => {
+watch(() => game.value?.status === 'campaign' && !game.value.winner && Boolean(game.value.ownCharacterId), playing => {
   if (!playing || tutorialOpen.value) return
   let seen = true
   try { seen = Boolean(localStorage.getItem(tutorialKey())) } catch { /* private mode */ }
@@ -2067,7 +2083,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <WotrTutorial v-if="tutorialOpen" :team="ownParty?.team || ''" :fires="game?.rulesVersion >= 2" :risk="risk" :replenish="replenish" @close="closeTutorial"
+    <WotrTutorial v-if="tutorialOpen" :team="ownParty?.team || ''" :fires="game?.rulesVersion >= 2" :risk="risk" :replenish="replenish" :growth="game?.armyGrowth" @close="closeTutorial"
       @rules="closeTutorial(); rulesOpen = true" />
     <div v-if="rulesOpen" class="rules-backdrop" @click.self="rulesOpen = false">
       <section class="rules-sheet" role="dialog" aria-modal="true" aria-labelledby="rules-title">
@@ -2087,7 +2103,7 @@ onBeforeUnmount(() => {
         </ul>
         <template v-if="game?.rulesVersion >= 2">
           <h3>Fires of Middle-earth</h3>
-          <p>The first party to light each beacon reveals its position and ends its turn. Rally two units, or change the burden by three. The Free Peoples relieve it. Sauron increases it and can wake the Eye.</p>
+          <p>The first party to light each beacon reveals its position and ends its turn. Rally up to two units, or change the burden by three. The Free Peoples relieve it. Sauron increases it and can wake the Eye.</p>
           <p>Aim beyond your range to march partway, then continue next turn. Before moving, a forced march gives five extra movement points at the cost of three next turn. You remain visible for the round, and cannot attack or wear the Ring this turn.</p>
         </template>
         <h3>Movement</h3>
@@ -2125,7 +2141,9 @@ onBeforeUnmount(() => {
         <template v-if="replenish">
           <h3>Winning units back</h3>
           <ul>
-            <li><b>Regroup:</b> end your turn on a stronghold your side holds, without attacking and with no enemy in sight there. Your army wins back up to 2 units, but never more than it started with.</li>
+            <li><b>Regroup:</b> end your turn on a stronghold your side holds, without attacking and with no enemy in sight there. Gain up to 2 units, up to your army's limit.</li>
+            <li v-if="game?.armyGrowth">Your limit rises by 1 in rounds 3, 5, 7 and 9. Frodo’s company stays at its original limit.</li>
+            <li v-if="game?.armyGrowth"><b>Reinforce</b> instead of regrouping to leave troops at a friendly stronghold. This reveals your army and ends your turn. Troops left behind cannot be withdrawn.</li>
             <li><b>Garrisons</b> win back 1 unit every second round, up to their starting size.</li>
             <li><b>Hold what you take:</b> when you capture a stronghold, choose how many of your units stay to defend it.</li>
           </ul>
@@ -2262,6 +2280,7 @@ onBeforeUnmount(() => {
           <div><dt>Battles</dt><dd>{{ victoryScreen.battles }}</dd></div>
           <div><dt>Strongholds held</dt><dd>{{ victoryScreen.held }} / {{ victoryScreen.total }}</dd></div>
         </dl>
+        <PartyPanel @exit="backHome" />
         <div class="cine-victory-actions">
           <button class="gold-button" type="button" @click="victoryDismissed = game.code">View the map</button>
           <button v-if="chronicleEntries.length" class="action-button" type="button" @click="chronicleOpen = true">Read the chronicle</button>
@@ -2269,6 +2288,8 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    <button v-if="game?.winner && victoryDismissed === game.code" class="war-over" type="button" @click="victoryDismissed = ''">The war is over · What next?</button>
 
     <section v-if="currentView === 'home'" class="welcome-screen">
       <div class="welcome-card chooser-card">
@@ -2418,6 +2439,7 @@ onBeforeUnmount(() => {
         <p class="eyebrow">GAME {{ code }}</p>
         <h1>Choose your character</h1>
         <p class="muted-copy">Team and army are fixed to the campaign roster. Your character's location is hidden until the game begins.</p>
+        <PartyPanel @exit="backHome" />
         <label class="setup-label" for="player-name">YOUR NAME</label>
         <input id="player-name" v-model="playerName" maxlength="30" placeholder="Player name" />
         <div class="seat-columns">
@@ -2457,6 +2479,7 @@ onBeforeUnmount(() => {
 
     <section v-else-if="currentView === 'lobby' && game" class="lobby-screen">
       <h1>Join the campaign</h1>
+      <PartyPanel @exit="backHome" />
       <div class="invite-panel">
         <div><label>JOIN LINK</label><strong>{{ joinLink }}</strong><button type="button" @click="copyJoinLink">Copy</button></div>
         <div><label>GAME CODE</label><strong class="invite-code">{{ game.code }}</strong><small>Join on your phone</small></div>
@@ -2520,13 +2543,13 @@ onBeforeUnmount(() => {
           <section class="sidebar-card">
             <h2>FREE PEOPLES</h2>
             <div v-for="party in game.parties.filter(item => item.team === 'Free Peoples')" :key="party.id" class="party-list-row" :class="{ active: party.id === game.activeCharacter }">
-              <span>{{ party.name }}<em v-if="party.bot" class="bot-tag">bot</em></span><small>{{ party.units === null ? 'Hidden' : `${party.units}/${party.initialUnits}` }}</small>
+              <span>{{ party.name }}<em v-if="party.bot" class="bot-tag">bot</em></span><small>{{ party.units === null ? 'Hidden' : `${party.units}/${party.capacity ?? party.initialUnits}` }}</small>
             </div>
           </section>
           <section class="sidebar-card dark-card">
             <h2>SAURON'S FORCES</h2>
             <div v-for="party in game.parties.filter(item => item.team !== 'Free Peoples')" :key="party.id" class="party-list-row" :class="{ active: party.id === game.activeCharacter }">
-              <span>{{ party.name }}<em v-if="party.bot" class="bot-tag">bot</em></span><small>{{ party.units === null ? 'Hidden' : `${party.units}/${party.initialUnits}` }}</small>
+              <span>{{ party.name }}<em v-if="party.bot" class="bot-tag">bot</em></span><small>{{ party.units === null ? 'Hidden' : `${party.units}/${party.capacity ?? party.initialUnits}` }}</small>
             </div>
           </section>
           <section v-if="burden" class="sidebar-card burden-card" :class="`eye-${burden.level}`">
@@ -2636,7 +2659,7 @@ onBeforeUnmount(() => {
                 <div v-if="selectedMarkerId === marker.key" class="map-marker-info">
                   <template v-if="marker.kind === 'party'">
                     <strong>{{ marker.party.name }}</strong>
-                    <span>{{ marker.party.army }} · {{ marker.party.units === null ? 'Hidden' : `${marker.party.units}/${marker.party.initialUnits}` }} units</span>
+                    <span>{{ marker.party.army }} · {{ marker.party.units === null ? 'Hidden' : `${marker.party.units}/${marker.party.capacity ?? marker.party.initialUnits}` }} units</span>
                     <button v-if="canAttackMarker(marker)" type="button" class="marker-battle-button" @click.stop="attack(marker.party.id)">
                       {{ risk ? `Attack · ${attackChance({ id: marker.party.id, kind: 'party' })}` : 'Resolve battle' }}
                     </button>
@@ -2692,7 +2715,7 @@ onBeforeUnmount(() => {
             <div class="dock-status">
               <template v-if="ownParty">
                 <strong>{{ ownParty.name }}</strong>
-                <span>{{ ownParty.units }}/{{ ownParty.initialUnits }} units · {{ ownParty.movementRemaining.toFixed(1) }} mv</span>
+                <span>{{ ownParty.units }}/{{ ownParty.capacity ?? ownParty.initialUnits }} units · {{ ownParty.movementRemaining.toFixed(1) }} mv</span>
               </template>
               <strong v-else>Round {{ game.round }}</strong>
               <span class="dock-turn" :class="{ mine: isMyTurn }">
@@ -2717,6 +2740,13 @@ onBeforeUnmount(() => {
             <BeaconOrders v-if="game.beacons?.length && isMyTurn && !ownTrouble && !ownParty.attacked && !movementMode"
               :game="game" :party="ownParty" :can-move="canMove" :busy="isSubmitting" @order="issueOrder" @target="aimBeacon" />
             <PressCard v-if="pressing" :press="pressing" :busy="isSubmitting" standalone @press="pressAttack" @stop="stopAttack" />
+            <template v-if="canReinforce">
+              <button type="button" class="gold-button" :disabled="isSubmitting" @click="reinforcing = !reinforcing">
+                {{ reinforcing ? 'Cancel reinforcement' : 'Reinforce ' + game.reinforce.castle }}
+              </button>
+              <HoldCard v-if="reinforcing" reinforce :hold="game.reinforce" :busy="isSubmitting"
+                @leave="units => submitAction('reinforce', { characterId: ownParty.id, units })" />
+            </template>
             <HoldCard v-if="holding" :hold="holding" :busy="isSubmitting" @leave="leaveGarrison" />
             <TroubleCard v-if="ownTrouble" :trouble="ownTrouble" :busy="isSubmitting" @answer="answerTrouble" />
             <div v-else-if="isMyTurn && !game.winner" class="dock-actions">
@@ -2776,7 +2806,7 @@ onBeforeUnmount(() => {
           <div class="sheet-section">
             <p class="eyebrow">PARTIES</p>
             <p v-for="party in game.parties" :key="party.id" :class="{ active: party.id === game.activeCharacter }">
-              <span>{{ party.name }}</span><small>{{ party.units === null ? 'Hidden' : party.alive ? `${party.units}/${party.initialUnits}` : 'Fallen' }}</small>
+              <span>{{ party.name }}</span><small>{{ party.units === null ? 'Hidden' : party.alive ? `${party.units}/${party.capacity ?? party.initialUnits}` : 'Fallen' }}</small>
             </p>
           </div>
           <div class="sheet-section">
@@ -2791,7 +2821,7 @@ onBeforeUnmount(() => {
               :alt="ownParty.name" @error="markPortraitMissing(ownParty.name)" />
             <p class="eyebrow">{{ ownParty.team }}</p>
             <h1>{{ ownParty.name }}</h1>
-            <p class="active-party-label">{{ ownParty.army }} · {{ ownParty.units }}/{{ ownParty.initialUnits }} units</p>
+            <p class="active-party-label">{{ ownParty.army }} · {{ ownParty.units }}/{{ ownParty.capacity ?? ownParty.initialUnits }} units</p>
             <BeaconOrders v-if="game.beacons?.length && isMyTurn && !ownTrouble && !ownParty.attacked && !movementMode"
               :game="game" :party="ownParty" :can-move="canMove" :busy="isSubmitting" @order="issueOrder" @target="aimBeacon" />
             <dl class="character-stats">
@@ -2835,6 +2865,13 @@ onBeforeUnmount(() => {
                 :disabled="isSubmitting || !canDestroyRing" @click="destroyRing">🔥　Destroy the Ring</button>
             </section>
             <PressCard v-if="pressing" :press="pressing" :busy="isSubmitting" standalone @press="pressAttack" @stop="stopAttack" />
+            <template v-if="canReinforce">
+              <button type="button" class="gold-button" :disabled="isSubmitting" @click="reinforcing = !reinforcing">
+                {{ reinforcing ? 'Cancel reinforcement' : 'Reinforce ' + game.reinforce.castle }}
+              </button>
+              <HoldCard v-if="reinforcing" reinforce :hold="game.reinforce" :busy="isSubmitting"
+                @leave="units => submitAction('reinforce', { characterId: ownParty.id, units })" />
+            </template>
             <HoldCard v-if="holding" :hold="holding" :busy="isSubmitting" @leave="leaveGarrison" />
             <TroubleCard v-if="ownTrouble" :trouble="ownTrouble" :busy="isSubmitting" @answer="answerTrouble" />
             <div v-else-if="isMyTurn" class="character-actions">
@@ -3335,6 +3372,9 @@ onBeforeUnmount(() => {
 /* ---------- Messages ---------- */
 .error-message { border-bottom-color: #7a2f22; background: linear-gradient(90deg, #2a0f0b, #1a0b09); color: #f6c4b4; }
 .notice-message { border-bottom-color: var(--cine-line-strong); background: linear-gradient(90deg, #1d180f, #120f0b); color: #eadcb2; }
+.war-over { display: block; width: 100%; min-height: 44px; flex: none; border: 0; border-bottom: 1px solid #b2944e; background: #3b3424; color: #f7e3a4; font: 700 15px 'DM Sans', sans-serif; cursor: pointer; }
+.troops-hint { margin: 0 0 8px; color: #dbe6a8; font-size: 13px; line-height: 1.4; }
+.dock-muster { border-color: #8d9c62; color: #e8efc4; }
 .victory-banner {
   border-bottom: 1px solid var(--cine-gold-lo);
   background: linear-gradient(90deg, #120d07, #3a2a12 50%, #120d07);

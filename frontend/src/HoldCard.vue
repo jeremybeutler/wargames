@@ -5,26 +5,28 @@ import { computed, ref, watch } from 'vue'
 const props = defineProps({
   /** The server's offer: { castleId, castle, units }. */
   hold: { type: Object, required: true },
+  reinforce: Boolean,
   busy: { type: Boolean, default: false },
 })
 defineEmits(['leave'])
 
 const count = ref(0)
 // Start from what a bot would leave: a third of the army, at most 2.
-watch(() => props.hold.castleId, () => { count.value = Math.min(2, Math.floor(props.hold.units / 3)) }, { immediate: true })
+watch(() => [props.hold.castleId, props.hold.units, props.reinforce], () => { count.value = props.reinforce ? 1 : Math.min(2, Math.floor(props.hold.units / 3)) }, { immediate: true })
 const going = computed(() => props.hold.units - count.value)
 const units = number => `${number} ${number === 1 ? 'unit' : 'units'}`
 </script>
 
 <template>
   <section class="hold-card" :aria-label="`Hold ${hold.castle}`">
-    <p><b>{{ hold.castle }} is yours.</b> How many units stay to hold it?</p>
+    <p v-if="reinforce"><b>Reinforce {{ hold.castle }}</b> instead of regrouping. This reveals your army and ends your turn.</p>
+    <p v-else><b>{{ hold.castle }} is yours.</b> How many units stay to hold it?</p>
     <div class="hold-count">
-      <button type="button" aria-label="One fewer stays" :disabled="busy || count <= 0" @click="count -= 1">−</button>
+      <button type="button" aria-label="One fewer stays" :disabled="busy || count <= (reinforce ? 1 : 0)" @click="count -= 1">−</button>
       <span aria-live="polite"><b>{{ count }}</b> {{ count === 1 ? 'stays' : 'stay' }} · {{ going ? `${units(going)} in your army` : 'your leader goes on alone' }}</span>
       <button type="button" aria-label="One more stays" :disabled="busy || going <= 0" @click="count += 1">+</button>
     </div>
-    <button class="hold-go" type="button" :disabled="busy" @click="$emit('leave', count)">{{ count ? `Leave ${units(count)}` : 'Leave nobody' }}</button>
+    <button class="hold-go" type="button" :disabled="busy" @click="$emit('leave', count)">{{ reinforce ? `Leave ${units(count)} and end turn` : count ? `Leave ${units(count)}` : 'Leave nobody' }}</button>
   </section>
 </template>
 

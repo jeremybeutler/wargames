@@ -41,7 +41,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/games")
-public class GameSessionController {
+public class GameSessionController implements PartyTable {
     private static final String CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final int CODE_LENGTH = 6;
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -110,6 +110,30 @@ public class GameSessionController {
         this.warAi = warAi;
     }
 
+    // ------------------------------------------------------------------ the party's next game (PartyController)
+
+    @Override public String kind() { return "games"; }
+
+    @Override
+    public Table table(String code, HttpServletRequest http) {
+        Room room = loadRoom(code);
+        Map<String, String> players = new java.util.LinkedHashMap<>();
+        for (Party party : room.parties) {
+            if (party.playerTokenHash != null && party.bot == null && !room.clock.left.contains(party.id)) players.put(party.id, party.playerName);
+        }
+        return new Table(room.code, room.access, room.winner != null ? OVER : room.status, authenticate(room, http),
+            SeatSessions.matches(SeatSessions.cookieSecret(http, SeatSessions.HOST_SEAT), room.hostTokenHash), room.hostName,
+            players, room.chatMode, room.clock.minutes, () -> save(room));
+    }
+
+    @Override
+    public Table openFor(String hostName, Table from, boolean revised, int players, HttpServletRequest http, HttpServletResponse response) {
+        String code = createGame(new CreateGameRequest(hostName, null, players, from.chatMode(), revised), http, response).code();
+        Room room = loadRoom(code);
+        room.clock.minutes = from.minutes();
+        return new Table(code, room.access, LOBBY, null, true, hostName, Map.of(), room.chatMode, room.clock.minutes, () -> save(room));
+    }
+
     @PostMapping
     @Transactional
     public GameView createGame(@RequestBody CreateGameRequest request, HttpServletRequest http,
@@ -153,6 +177,7 @@ public class GameSessionController {
             room.objectives.add(template.copyAt(place.getX(), place.getY()));
         }
         useReplenishing(room);
+        room.armyGrowth = true;
         Place mountDoom = findPlace(mapPlaces, "Mount Doom");
         room.mountDoomX = mountDoom.getX();
         room.mountDoomY = mountDoom.getY();
@@ -1522,14 +1547,16 @@ public class GameSessionController {
         if (site == null || !site.name.equals(name)) throw conflict("No unlit beacon here.");
         boolean rally = "rally".equals(reward);
         if (!rally && !"burden".equals(reward)) throw badRequest("Choose troops or burden.");
+        int recruits = room.armyGrowth ? Math.min(2, capacity(room, party) - party.units) : 2;
+        if (rally && recruits <= 0) throw conflict("Your army is already at full strength.");
         room.signals.put(name,party.team);
         party.ringWorn = false;
         reveal(room,party);
         int before = room.corruption;
-        if (rally) party.units += 2;
+        if (rally) party.units += recruits;
         else addBurden(room,"Free Peoples".equals(party.team) ? -3 : 3);
         room.events.add(party.name + " lit the beacon at " + name + (rally
-            ? " and rallied 2 units." : ". Ring burden " + before + " → " + room.corruption + "."));
+            ? " and rallied " + units(recruits) + "." : ". Ring burden " + before + " → " + room.corruption + "."));
     }
 
     @PostMapping("/{code}/beacon")
@@ -1771,7 +1798,7 @@ public class GameSessionController {
         boolean canAttack = !active.attacked && !active.forced && hasAttackTarget(room, active);
         boolean canDestroyRing = "frodo".equals(active.id) && "frodo".equals(room.ringHolder)
             && atMountDoom(room, active);
-        if (!canMove && !canAttack && !canDestroyRing) advanceTurn(room);
+        if (!canMove && !canAttack && !canDestroyRing && reinforcement(room, active) == null) advanceTurn(room);
     }
 
     private static boolean hasAttackTarget(Room room, Party party) {
@@ -1840,10 +1867,50 @@ public class GameSessionController {
      * Only an enemy its side can see there prevents it, so a hidden one is never given away.
      */
     static int regrouping(Room room, Party party) {
-        if (!room.replenish || !party.alive || party.attacked || friendlyStronghold(room, party) == null) return 0;
+        return safeStronghold(room, party) == null ? 0 : Reinforcements.regroup(party.units, capacity(room, party));
+    }
+
+    private static Objective safeStronghold(Room room, Party party) {
+        if (!room.replenish || !party.alive || party.attacked) return null;
         boolean watched = room.parties.stream().anyMatch(enemy -> enemy.alive && !enemy.hidden && !enemy.team.equals(party.team)
             && sameLocation(party.x, party.y, enemy.x, enemy.y));
-        return watched ? 0 : Reinforcements.regroup(party.units, party.initialUnits);
+        return watched ? null : friendlyStronghold(room, party);
+    }
+
+    static int capacity(Room room, Party party) {
+        int bonus = room.armyGrowth && !party.ring ? Math.min(4, Math.max(0, (room.round - 1) / 2)) : 0;
+        return party.initialUnits + bonus;
+    }
+
+    private static Reinforcements.HoldView reinforcement(Room room, Party party) {
+        if (!room.armyGrowth || party == null || party.units < 1 || party.forced || party.trouble != null
+                || room.winner != null || room.attack != null || room.hold != null) return null;
+        Objective city = safeStronghold(room, party);
+        return city == null ? null : new Reinforcements.HoldView(city.id, city.name, party.units);
+    }
+
+    static void reinforce(Room room, Party party, int count) {
+        var offer = reinforcement(room, party);
+        if (offer == null || party != currentTurnParty(room)) throw conflict("You cannot reinforce here.");
+        if (count < 1 || count > offer.units()) throw badRequest("Choose between 1 and " + offer.units() + " units.");
+        Objective city = objectiveById(room, offer.castleId());
+        party.units -= count;
+        city.units += count;
+        party.ringWorn = false;
+        reveal(room, party);
+        room.events.add(party.name + " left " + units(count) + " to defend " + city.name + ".");
+        // This replaces regrouping. End the turn without granting fresh units.
+        nextTurn(room);
+    }
+
+    @PostMapping("/{code}/reinforce")
+    @Transactional
+    public GameView reinforce(@PathVariable String code, HttpServletRequest http, @RequestBody HoldRequest request) {
+        Room room = requireActiveGame(code);
+        String seat = authenticate(room, http);
+        reinforce(room, turnParty(room, seat, request.characterId()), request.units());
+        save(room);
+        return view(room, seat);
     }
 
     private static Objective friendlyStronghold(Room room, Party party) {
@@ -1857,7 +1924,7 @@ public class GameSessionController {
         party.units += back;
         // Everyone reads the events, so a hidden party regroups in silence.
         if (!party.hidden) {
-            room.events.add(party.name + " regrouped at " + friendlyStronghold(room, party).name + " and won back " + units(back) + ".");
+            room.events.add(party.name + " regrouped at " + friendlyStronghold(room, party).name + (party.units > party.initialUnits ? " and gained " : " and won back ") + units(back) + ".");
         }
     }
 
@@ -2053,7 +2120,7 @@ public class GameSessionController {
                     heroView(room, party.name, party), party.ringWorn,
                     hidden ? null : Travel.March.view(party.march, host || ownTeam == null || !ownTeam.equals(party.team)),
                     party == ownParty ? Travel.Trouble.view(party.trouble, room.riskBattles) : null,
-                    !hidden && party.shaken, hidden ? 0 : party.weary
+                    !hidden && party.shaken, hidden ? 0 : party.weary, capacity(room, party)
                 );
             }).toList();
         List<SeatView> seatViews = room.parties.stream()
@@ -2083,7 +2150,8 @@ public class GameSessionController {
             ownParty != null && ownParty == active && room.winner == null ? attackOptions(room, ownParty) : List.of(),
             room.winner == null ? pressView(room, ownParty) : null, room.replenish,
             ownParty != null && ownParty == active && room.winner == null ? regrouping(room, ownParty) : 0,
-            room.winner == null ? holdView(room, ownParty) : null);
+            room.winner == null ? holdView(room, ownParty) : null, room.armyGrowth,
+            ownParty == active ? reinforcement(room, ownParty) : null);
     }
 
     /** A leader's ability; with a party, also whether it has been used or readied. */
@@ -2307,7 +2375,7 @@ public class GameSessionController {
                              boolean alive, boolean hidden, String playerName,
                              Boolean moved, Boolean attacked, String terrain, String bot,
                              HeroView ability, boolean ringWorn, Travel.MarchView march,
-                             Travel.TroubleView trouble, boolean shaken, int weary) {}
+                             Travel.TroubleView trouble, boolean shaken, int weary, int capacity) {}
     record ObjectiveView(String id, String name, double x, double y, String owner,
                                  int armorClass, int units, int initialUnits) {}
     record GameView(String code, String status, double mapWidthMiles, int round,
@@ -2319,7 +2387,8 @@ public class GameSessionController {
                             BattleLog lastBattle, String chatMode, int corruption, int burdenMax,
                             EyeAlert eyeAlert, List<ChronicleView> chronicle, List<HeroView> heroes, int rulesVersion, GameAccess.Stop stop, TurnClock.View clock, List<Beacon> beacons, boolean forced,
                             boolean riskBattles, List<AttackOption> attackOptions, PressView press,
-                            boolean replenish, int regroup, Reinforcements.HoldView hold) {}
+                            boolean replenish, int regroup, Reinforcements.HoldView hold,
+                            boolean armyGrowth, Reinforcements.HoldView reinforce) {}
 
     // ignoreUnknown keeps rooms saved with the retired ringInterceptionDefenderId field loadable.
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -2331,6 +2400,7 @@ public class GameSessionController {
         public Battle.Attack attack;
         /** Bigger armies and garrisons that win units back (see Reinforcements). Older games keep theirs. */
         public boolean replenish;
+        public boolean armyGrowth;
         /** A stronghold just captured, where the captor may still leave units; null when there is none. */
         public Reinforcements.Hold hold;
         /** Clashes rolled since this game was loaded, which no screen has shown yet. */

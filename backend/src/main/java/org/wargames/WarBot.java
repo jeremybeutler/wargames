@@ -382,7 +382,7 @@ final class WarBot {
                 ? "- Battles are fought in clashes. In each the attacker rolls up to 3 dice and the defender up to 2, one per unit, or one if there are none. The highest dice meet, then the second highest; each lower die loses its side a unit and ties go to the defender. After a clash the attacker may press on, until one goes against them. A side that loses a die with no units left falls, or is captured if it is a stronghold. The Ring-bearer can only fall in the first clash of an attack.\n"
                 : "- In a battle each side rolls one die per unit, or one if it has none. The higher total wins and ties go to the defender. The loser loses a unit, or falls if it had none left. A stronghold is captured the same way.\n")
             .append(!room.replenish ? "" : "- An army that ends its turn on a stronghold its side holds, without attacking and with no enemy in sight there, "
-                + "wins back up to " + Reinforcements.REGROUP + " lost units. Garrisons win back 1 every second round. Whoever captures a stronghold may leave units to hold it.\n")
+                + "wins back up to " + Reinforcements.REGROUP + " units up to its current capacity. Garrisons win back 1 every second round. Whoever captures a stronghold may leave units to hold it.\n")
             .append("- Ending a march in mountains or on volcanic ash hides you from the enemy; forest and Mount Doom may. Enemies hide the same way. Meeting or fighting reveals both sides.\n")
             .append("- When the bearer moves to destroy the Ring, every enemy party on Mount Doom, seen or hidden, first fights the bearer once.\n")
             .append("- The Ring is a burden, now ").append(room.corruption).append(" of 12. It grows by 1 each round. At 6 the Eye reveals the bearer once. From 9 the land no longer hides the bearer. At 12 nothing hides the bearer, who also fights worse. ")
@@ -403,7 +403,7 @@ final class WarBot {
             if (party == bearer) text.append(", the Ring-bearer");
             if (!friend && party.hidden) text.append(": hidden, whereabouts unknown.\n");
             else {
-                text.append(": ").append(party.units).append(room.replenish ? " of " + party.initialUnits + " units, " : party.units == 1 ? " unit, " : " units, ").append(where(party.x, party.y));
+                text.append(": ").append(party.units).append(room.replenish ? " of " + GameSessionController.capacity(room, party) + " units, " : party.units == 1 ? " unit, " : " units, ").append(where(party.x, party.y));
                 if (friend) text.append(party.hidden ? ", hidden from the enemy" : ", in the enemy's sight");
                 text.append(".\n");
             }
@@ -461,6 +461,7 @@ final class WarBot {
         var site = GameSessionController.available(room,bot);
         if (site == null) return false;
         boolean burden = FREE.equals(bot.team) ? room.corruption >= 4 : room.corruption >= 3 && room.corruption < 12;
+        if (!burden && room.armyGrowth && bot.units >= GameSessionController.capacity(room, bot)) return false;
         GameSessionController.signal(room,bot,site.name(),burden ? "burden" : "rally");
         finish();
         return true;
@@ -712,7 +713,7 @@ final class WarBot {
      * strength, an easy one with no units left. Once there, either stays until it is whole.
      */
     private double[] refuge() {
-        if (!room.replenish || bot.units >= bot.initialUnits) return null;
+        if (!room.replenish || bot.units >= GameSessionController.capacity(room, bot)) return null;
         if (GameSessionController.regrouping(room, bot) > 0) return new double[] {bot.x, bot.y};
         if (bot.units > (hard ? bot.initialUnits / 2 : 0)) return null;
         return room.objectives.stream().filter(city -> city.owner.equals(bot.team) && visibleEnemies().stream()

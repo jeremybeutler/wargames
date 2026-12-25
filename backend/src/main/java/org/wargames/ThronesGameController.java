@@ -34,7 +34,7 @@ import org.wargames.repository.GameSessionRepository;
 /** The Iron Throne: a Game of Thrones campaign. Seats work as in War of the Ring (SeatSessions). */
 @RestController
 @RequestMapping("/api/thrones")
-public class ThronesGameController {
+public class ThronesGameController implements PartyTable {
     static final String API_PATH = "/api/thrones/";
     private static final String CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -58,6 +58,30 @@ public class ThronesGameController {
         this.game.inlineAi = false;   // the Dead's turns are paced by BotScheduler
         this.bots = bots;
         this.transactions = new TransactionTemplate(transactionManager);
+    }
+
+    // ------------------------------------------------------------------ the party's next game (PartyController)
+
+    @Override public String kind() { return "thrones"; }
+
+    @Override
+    public Table table(String code, HttpServletRequest http) {
+        Room room = load(code);
+        java.util.Map<String, String> players = new java.util.LinkedHashMap<>();
+        for (House house : room.houses) {
+            if (house.playerTokenHash != null && house.bot == null && !room.clock.left.contains(house.id)) players.put(house.id, house.playerName);
+        }
+        return new Table(room.code, room.access, room.winners.isEmpty() ? room.status : OVER, authenticate(room, http),
+            SeatSessions.matches(SeatSessions.cookieSecret(http, SeatSessions.HOST_SEAT), room.hostTokenHash), room.hostName,
+            players, room.chatMode, room.clock.minutes, () -> save(room));
+    }
+
+    @Override
+    public Table openFor(String hostName, Table from, boolean revised, int players, HttpServletRequest http, HttpServletResponse response) {
+        String code = create(new CreateRequest(hostName, null, null, null, from.chatMode(), revised), http, response).code();
+        Room room = load(code);
+        room.clock.minutes = from.minutes();
+        return new Table(code, room.access, LOBBY, null, true, hostName, java.util.Map.of(), room.chatMode, room.clock.minutes, () -> save(room));
     }
 
     @PostMapping

@@ -6,6 +6,7 @@ const confirm = ref(false)
 const free = computed(() => props.party.team === 'Free Peoples')
 const open = computed(() => props.game.beacons.filter(b => !b.owner))
 const here = computed(() => open.value.find(b => Math.hypot(b.x-props.party.x,b.y-props.party.y)<.5))
+const recruits = computed(() => props.game.armyGrowth ? Math.max(0, Math.min(2, props.party.capacity - props.party.units)) : 2)
 const effect = computed(() => free.value ? -Math.min(3,props.game.corruption) : Math.min(3,12-props.game.corruption))
 watch(() => props.game.forced, () => { confirm.value=false })
 </script>
@@ -20,7 +21,7 @@ watch(() => props.game.forced, () => { confirm.value=false })
       <p v-if="here">Light {{ here.name }} · Reveal yourself and end your turn</p>
       <p v-else-if="open.length">Race to a beacon for troops or {{ free ? 'relief from the Eye' : 'a heavier Ring' }}.</p>
       <div v-if="here">
-        <button type="button" :disabled="busy" @click="$emit('order','beacon',{name:here.name,reward:'rally'})">Rally +2 units</button>
+        <button type="button" :disabled="busy || !recruits" @click="$emit('order','beacon',{name:here.name,reward:'rally'})">{{ recruits ? (recruits === 1 ? "Rally +1 unit" : "Rally +2 units") : "Army full" }}</button>
         <button v-if="effect" type="button" :disabled="busy" @click="$emit('order','beacon',{name:here.name,reward:'burden'})">Burden {{ effect>0?'+':'' }}{{ effect }}</button>
       </div>
       <div v-if="canMove">

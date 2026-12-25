@@ -14,6 +14,16 @@ public class GameAccess {
         if (subscriptions.containsKey(id)) alerts.add(new GamePush.Alert(id,type));
     }
 
+    static final String HOST = SeatSessions.HOST_SEAT;
+
+    /** Where this game's party went next. */
+    public record Next(String kind, String code) {}
+    public Next next;
+    /** Seats whose player left the party after the game. */
+    public Set<String> quit = new HashSet<>();
+    /** In a lobby the party moved to: the names of everyone expected. */
+    public java.util.List<String> party = new java.util.ArrayList<>();
+
     public Map<String,String> hashes = new HashMap<>();
     public Map<String,Stop> stops = new HashMap<>();
     public record Stop(double x, double y, boolean trouble) {}

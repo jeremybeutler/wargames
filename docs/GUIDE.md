@@ -254,8 +254,12 @@ Every clash plays on all screens (`ClashScene.vue`) and can be skipped.
 New games in both campaigns start with bigger armies that can recover (`replenish` on the saved game;
 the shared numbers are in `Reinforcements.java`). Older games keep their sizes and rules.
 
+- **Army growth in new War of the Ring games.** In rounds 3, 5, 7 and 9 the limit rises by one
+  for every army except Frodo’s company. Regroup or rally at a beacon to fill those spaces. Garrison recovery stays
+  capped at starting strength. You may instead reinforce an uncontested friendly stronghold
+  with your own units. This reveals your army and ends your turn. You cannot withdraw guards.
 - **Regroup.** End your turn on a stronghold your side holds, without attacking and with no enemy in
-  sight there, and your army wins back up to 2 units, never past its starting size. In The Iron Throne
+  sight there, and your army wins back up to 2 units, up to its current limit. In The Iron Throne
   a partner's castle counts, and gold, Fate and house powers can still take an army past its start. The
   End turn button says what you would win back. A hidden enemy doesn't block it, because refusing would
   give it away, and a hidden army regroups without a word in the log.
@@ -732,3 +736,20 @@ Choose **Try a stronghold battle** on the campaign chooser, or open `/siege/inde
 - Drag cards to the left or right road, or select a card and tap a lane. The four-card hand rotates through six troops. Supply grows faster during the last 40 seconds. Use Bombard to damage an enemy lane or Sally to stun troops and reinforce a gate.
 - Ice slows attackers at Winterfell. Red Keep gates burn their own lane when breached. Minas Tirith repairs surviving gates after five quiet seconds.
 - Keys 1–4 select cards, Space selects an available special order, arrows deploy, Escape pauses. Pause also offers restart and stronghold selection.
+
+## Playing on as a party
+
+When an online game ends, everyone who played it is a party. It works across all three campaigns.
+
+- **The host picks the next game** on the end screen: the same campaign again or a different one, with its rules.
+  The others follow after 10 seconds, or at once with **Join**. **Wait here** stops the countdown.
+- **Anyone can leave** with **Leave the party**, and go back while the end screen is open. If the host leaves, the
+  next player becomes the host.
+- **In the next lobby** everyone picks a new character, house or fleet. The list shows who is still choosing, names
+  are filled in, and the host can still choose a different game. Turn clock and table talk settings carry over.
+- **Players who are away** can open the old game later and still follow. With alerts on, they get "Your party has a
+  new game".
+
+Bots, and players who handed their seat to one, are not in the party. Solo Vesper wars have none. The party lives in
+the finished game, so there is no account or friends list. The server side is `PartyController.java`, the screens
+`frontend/src/party.js` and `PartyPanel.vue`.

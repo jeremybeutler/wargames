@@ -10,6 +10,7 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -34,7 +35,7 @@ import org.wargames.repository.GameSessionRepository;
  */
 @RestController
 @RequestMapping("/api/vesper")
-public class VesperGameController {
+public class VesperGameController implements PartyTable {
     static final String API_PATH = "/api/vesper/";
     private static final String CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -63,16 +64,36 @@ public class VesperGameController {
 
     record CreateRequest(String playerName, String fleet, Integer difficulty, Boolean solo, String chatMode, Integer minutes) {}
 
-    /** Opens a war with the creator already seated. A solo war starts at once. */
+    // The party's next game: see PartyController.
+
+    @Override public String kind() { return "vesper"; }
+
+    @Override
+    public Table table(String code, HttpServletRequest http) {
+        Room room = load(code);
+        Map<String, String> players = new LinkedHashMap<>();
+        for (Seat seat : room.seats) if (!room.clock.left.contains(seat.id)) players.put(seat.id, seat.playerName);
+        return new Table(room.code, room.access, room.status, authenticate(room, http), isHost(room, http), room.hostName,
+            players, room.chatMode, room.clock.minutes, () -> save(room));
+    }
+
+    /** A party's host picks a fleet in the lobby, like everyone else. */
+    @Override
+    public Table openFor(String hostName, Table from, boolean revised, int players, HttpServletRequest http, HttpServletResponse response) {
+        String code = create(new CreateRequest(hostName, null, 1, false, from.chatMode(), from.minutes()), http, response).code();
+        Room room = load(code);
+        return new Table(code, room.access, LOBBY, null, true, hostName, Map.of(), room.chatMode, room.clock.minutes, () -> save(room));
+    }
+
+    /** Opens a war with the creator already seated, unless they are still to choose a fleet. A solo war starts at once. */
     @PostMapping
     @Transactional
     public VesperView create(@RequestBody CreateRequest request, HttpServletRequest http, HttpServletResponse response) {
         String name = cleanName(request.playerName());
-        int fleet = VesperRules.fleet(request.fleet() == null ? "" : request.fleet());
-        if (fleet < 0) throw badRequest("Choose a fleet.");
         int level = request.difficulty() == null ? 1 : request.difficulty();
         if (level < 0 || level > 2) throw badRequest("Difficulty must be 0, 1 or 2.");
-        boolean solo = Boolean.TRUE.equals(request.solo());
+        boolean solo = Boolean.TRUE.equals(request.solo()), seated = request.fleet() != null;
+        if (seated ? VesperRules.fleet(request.fleet()) < 0 : solo) throw badRequest("Choose a fleet.");
         String hostSecret = SeatSessions.newSecret(), secret = SeatSessions.newSecret();
         Room room = new Room();
         room.code = generateCode();
@@ -85,11 +106,11 @@ public class VesperGameController {
         room.clock.joining = !solo;
         if (!solo) room.clock.minutes = request.minutes() == null ? ONLINE_MINUTES : request.minutes();
         if (!List.of(0, 1, 3, 5, 10).contains(room.clock.minutes)) throw badRequest("Choose a listed turn clock.");
-        seat(room, request.fleet(), name, secret);
+        if (seated) seat(room, request.fleet(), name, secret);
         if (solo) begin(room);
         save(room);
         SeatSessions.issue(http, response, API_PATH, room.code, SeatSessions.HOST_SEAT, hostSecret);
-        SeatSessions.issue(http, response, API_PATH, room.code, request.fleet(), secret);
+        if (seated) SeatSessions.issue(http, response, API_PATH, room.code, request.fleet(), secret);
         return view(room, request.fleet(), true);
     }
 
@@ -108,7 +129,7 @@ public class VesperGameController {
         seat(room, request.fleet(), cleanName(request.playerName()), secret);
         save(room);
         SeatSessions.issue(http, response, API_PATH, room.code, request.fleet(), secret);
-        return view(room, request.fleet(), false);
+        return view(room, request.fleet(), isHost(room, http));
     }
 
     @PostMapping("/{code}/start")
@@ -118,6 +139,7 @@ public class VesperGameController {
         String seat = authenticate(room, http);
         requireHost(room, http);
         if (!"lobby".equals(room.status)) throw conflict("The war has already begun.");
+        if (room.seats.isEmpty()) throw conflict("Choose a fleet first.");
         begin(room);
         save(room);
         return view(room, seat, isHost(room, http));

@@ -2,11 +2,13 @@
 import { computed, ref } from 'vue'
 import { DIFFICULTY, FLEETS, SIDES, SIDE_COLOR } from './data.js'
 import { Mark } from './icons.js'
+import PartyPanel from '../PartyPanel.vue'
+import { partyName } from '../party'
 /** Everything before the war: the title, choosing a fleet, and the lobby. The flagship flies behind it. */
 const props = defineProps(['view', 'mode', 'game', 'seat', 'pick', 'saved', 'busy', 'wide'])
 const emit = defineEmits(['tutorial', 'go', 'pick', 'begin', 'join', 'find', 'start', 'resume', 'exit'])
 const name = ref(''), code = ref(''), level = ref(0), minutes = ref(5), chat = ref('text'), copied = ref(false)
-try { name.value = localStorage.getItem('vesper-name') || '' } catch { /* private mode */ }
+try { name.value = partyName() || localStorage.getItem('vesper-name') || '' } catch { /* private mode */ }
 const fleet = computed(() => FLEETS[props.pick])
 const taken = computed(() => Object.fromEntries((props.game?.seats || []).map(s => [s.id, s.playerName])))
 const seated = computed(() => props.view === 'lobby' && props.seat)
@@ -64,6 +66,7 @@ async function copy() {
         <h1>{{ game.host ? 'Gather your commanders' : 'Waiting for the host' }}</h1>
         <p>{{ game.host ? 'Send friends this code or link. Any fleet left empty is led by its allies, and an empty side is led by the AI.' : `${game.hostName} will begin the war once everyone has a fleet.` }}</p>
         <p class="v-big">{{ game.code }}</p>
+        <PartyPanel @exit="emit('exit')" />
         <div class="v-teams">
           <strong>{{ game.seats.length }} / 8 players · {{ game.seats.length === 1 ? 'Waiting for friends' : 'Lobby' }}</strong>
           <p v-for="side in [0,1]" :key="side" :style="{color: SIDE_COLOR[side]}">{{ SIDES[side] }} · {{ FLEETS.filter(f => f.side === side && taken[f.key]).map(f => taken[f.key]).join(', ') || 'AI if left empty' }}</p>
@@ -78,6 +81,7 @@ async function copy() {
         <p class="v-over">{{ SIDES[fleet.side] }} · {{ fleet.leader }} · {{ fleet.flagship }}</p>
         <h1>{{ fleet.name }}</h1>
         <p>{{ fleet.side ? 'Defend Vesper through round 14. Keep one of its six lamps lit.' : 'Take two gates, then attack Vesper to extinguish all six lamps.' }}</p>
+        <PartyPanel v-if="view === 'lobby'" @exit="emit('exit')" />
         <p v-if="view === 'lobby'">Choose an open fleet. Join a friend’s side to cooperate or the other side to compete.</p>
         <dl>
           <dt>{{ fleet.trait }}</dt><dd>{{ fleet.ability }}</dd>
