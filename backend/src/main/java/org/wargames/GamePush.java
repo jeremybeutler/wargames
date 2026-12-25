@@ -120,12 +120,12 @@ class GamePush {
                       BiConsumer<String,Subscription> expire) {
         String seat = alert.seat;
         Subscription sub = snapshot.access.subscriptions.get(seat);
-        if (sub == null || !sub.types.contains(alert.type) || !valid(sub)) return;
+        if (sub == null || !sub.types.contains(consent(alert.type)) || !valid(sub)) return;
         try {
             // Wait for the committing request to release its lock. Recheck ownership and stale timers.
             State fresh = BotScheduler.withLock(code, read);
             if (!sub.equals(fresh.access.subscriptions.get(seat))) return;
-            if (fresh.over && !"over".equals(alert.type)) return;
+            if (fresh.over && !"over".equals(consent(alert.type))) return;
             long now = System.currentTimeMillis();
             if (now - visible.getOrDefault(code+seat,0L) < 5500) return;
             if (Set.of("turn","minute").contains(alert.type) && (fresh.clock.paused
@@ -143,6 +143,9 @@ class GamePush {
             org.slf4j.LoggerFactory.getLogger(GamePush.class).warn("Could not deliver a game alert.");
         }
     }
+
+    /** The choice that allows an alert: whoever wants to hear a game is over also hears where the party goes next. */
+    static String consent(String type) { return "party".equals(type) ? "over" : type; }
 
     /** Seconds a phone that is asleep or offline can still receive an alert. A one-minute warning is useless later. */
     static int keepFor(String type) { return "minute".equals(type) ? 60 : 3600; }

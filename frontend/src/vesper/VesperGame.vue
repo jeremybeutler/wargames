@@ -8,7 +8,9 @@ import '@fontsource/alegreya-sans/700.css'
 import './vesper.css'
 import AudioMenu from '../AudioMenu.vue'
 import SeatMenu from '../SeatMenu.vue'
+import PartyPanel from '../PartyPanel.vue'
 import TableTalk from '../TableTalk.vue'
+import { party, useParty } from '../party'
 import { setMusicScene } from '../music'
 import { usePolling } from '../poll'
 import { playSound } from '../sounds'
@@ -656,6 +658,8 @@ const ending = computed(() => {
   const won = g.winner === g.side
   return { won, title: g.winner ? 'The beacon burns on' : 'Vesper is dark', text: g.ending }
 })
+useParty(() => game.value && !game.value.solo && (over.value || view.value === 'lobby') ? { kind: 'vesper', code: code.value, seat: seat.value } : null)
+watch(() => party.view?.next?.code, next => { if (next && over.value && !playing.value) ended.value = true })
 const sharedPhase = computed(() => game.value?.seats.filter(s => !s.covered && FLEETS[fleetId(s.id)]?.side === game.value.side).length > 1)
 const commander = f => game.value.seats.find(s => s.id === f.key && !s.covered)?.playerName
 const recent = computed(() => log.value.filter(r => r.text && r.fleet >= 0).slice(0, 3))
@@ -719,6 +723,7 @@ onBeforeUnmount(() => {
 
       <nav v-show="!battle" class="v-fleets" aria-label="Your fleets">
         <header role="status"><h2>{{ prompt[0] }}</h2><p>{{ prompt[1] }}</p></header>
+        <button v-if="over && !ended && !playing" class="v-main" @click="ended = true">What next?</button>
         <button v-for="f in mine" :key="f.id" :class="{ on: f.id === picked, spent: f.done || !f.mine, waiting: canAct && f.mine && f.alive && !f.done, lost: !f.alive }" :style="{ '--fleet': FLEETS[f.id].color }" :disabled="!f.alive" :aria-pressed="f.id === picked" :aria-label="`${FLEETS[f.id].name}, ${f.units} ships. ${!f.alive ? 'Destroyed' : f.done ? did(f) : commander(f) && f.key !== seat ? commander(f) : 'Needs an order'}`" @click="selectFleet(f.id)">
           <Mark :name="f.key" />
           <span><strong>{{ FLEETS[f.id].name }}</strong><small v-if="!f.alive">Destroyed</small><small v-else-if="f.done && !playing" class="v-did">{{ did(f) }}</small><small v-else :class="{ 'v-hot': menaced(f) }">{{ WORLDS[f.world].name }}{{ f.shaken ? ', driven back' : menaced(f) ? ', under threat' : '' }}</small><i class="v-pips"><i v-for="n in f.max" :key="n" :class="{ on: n <= f.units }"></i></i></span>
@@ -767,7 +772,8 @@ onBeforeUnmount(() => {
           <p>{{ ending.text }}</p>
           <dl><div><dt>Battles won</dt><dd>{{ game.victories[game.side] }}</dd></div><div><dt>Battles lost</dt><dd>{{ game.victories[1 - game.side] }}</dd></div><div><dt>Lamps burning</dt><dd>{{ game.lamps }}</dd></div></dl>
           <div v-if="recent.length" class="v-postgame"><strong>Last orders</strong><p v-for="r in recent" :key="r.id">{{ r.text }}</p></div>
-          <div class="v-row"><button class="v-main" @click="leave">Leave the war room</button><button @click="ended = false">View the map</button></div>
+          <PartyPanel v-if="!game.solo" @exit="leave" />
+          <div class="v-row"><button :class="{ 'v-main': game.solo }" @click="leave">Leave the war room</button><button @click="ended = false">View the map</button></div>
         </section>
       </div>
     </template>

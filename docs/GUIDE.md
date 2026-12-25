@@ -101,9 +101,9 @@ The default page is the War of the Ring lobby. Choose **Host a game** on a lapto
 set a display name, map scale and player count, and share the generated game
 code or link. **6 players** is the classic game; **8 players** adds the
 expansion: the Elves (Free Peoples, from Lothlórien) and the Ringwraiths
-(Sauron's Forces, led by the Witch-king from Minas Morgul), each with 3 units
-and a home stronghold with a garrison of 2. Leaders start with 2 to 4 units
-(Frodo and Khamûl 2, Théoden and Saruman 3, Aragorn and Sauron 4).
+(Sauron's Forces, led by the Witch-king from Minas Morgul), each with 6 units
+and a home stronghold with a garrison of 4. In new games the Hobbits start with 3 units in Classic and 4 in Fires of Middle-earth
+(Khamûl 4, Théoden and Saruman 6, Aragorn and Sauron 8).
 
 Each player's first campaign opens on a seven-page illustrated tutorial
 (`frontend/src/WotrTutorial.vue`), also behind **How to play** (**?** on phones).
@@ -173,23 +173,18 @@ previews the segment and crossing costs before a move is confirmed.
 Turn order is shuffled once when the campaign starts and kept every round.
 Map character and city icons tile when locations overlap; select an icon to
 toggle its information. To battle, move onto an enemy party or stronghold, then
-choose **Resolve battle** or **Attack stronghold** in the character panel.
-Starting armies: Hobbits 2, Rohan 3, Fellowship 4, Easterlings 2, Uruk-hai 3, Orcs 4
-(expansion: Elves 3, Ringwraiths 3).
-Battles: each side rolls one die per army unit (a leader with no units left
-still rolls one). The higher total wins and ties go to the defender. The loser
-loses exactly one unit, or falls if it had none left. A party attacks at most
-once per turn. Defenders on volcanic ground or Mount Doom subtract 1 from each
-die.
-Strongholds fight the same way with a garrison: The Shire 1, Rohan 2,
-Gondor 3, Rhûn 1, Barad-dûr 3, Isengard 2. Beating a stronghold removes one
-garrison unit; beating one with no garrison left (its bare walls roll one die)
-captures it. Garrisons do not regrow. Every battle plays out on screen as
-rolling dice for all players.
+choose **Attack**; see [Battles](#battles) for the dice.
+The Ring-bearer has 11 movement points in six-player Classic and 13 in eight-player Classic
+and Fires of Middle-earth. Existing campaigns keep their original pace and escort.
+
+Starting armies: Hobbits 3 in Classic or 4 in Fires, Rohan 6, Fellowship 8, Easterlings 4, Uruk-hai 6, Orcs 8
+(expansion: Elves 6, Ringwraiths 6).
+Garrisons: The Shire 2, Rohan 4, Gondor 6, Rhûn 2, Barad-dûr 6, Isengard 4. Armies and garrisons
+[win units back](#winning-units-back). Games from before that keep half these numbers, and nothing regrows.
 Mount Doom is a small area: a move that ends within 2.5% of the map width of it
 (30 miles on the default map) lands on the summit. Frodo can destroy the Ring on his turn
 there, including right after moving. Each opposing party on Mount Doom first
-fights him once, in turn order; if Frodo falls (his Hobbits are lost first)
+fights him for one clash, in turn order; if Frodo falls (his Hobbits are lost first)
 Sauron captures the Ring,
 and if he survives them all the Free Peoples win. Background music is
 synthesized in the browser for both games. Your own files in
@@ -222,21 +217,71 @@ Each road or river march rolls one die (`RoadTroubles.ONE_IN`). On a 1, the lead
 trouble (`RoadTroubles.java`, one for the road and one for the river, for every leader in
 both games) stops the march partway, and the player chooses: **Press on**, pay its price
 and finish the march, or **Stop here** at no cost. The prices are 3 fewer movement points
-next turn, one fewer die in the next battle (never below one), one unit (never the last),
+next turn, −1 on the highest die in the next battle, one unit (never the last),
 or +1 Ring's burden for the Ring-bearer. The game waits for the answer, even across a
 reload; bots answer at once. Mount Doom is only reached through the wilds. The move
 bubble starts on a road or river when one gets all the way there this turn, so a march
 to a place on the road follows it.
 
-### Battle tactics
+### Battles
 
-In both games the attacker picks a tactic before each attack (`Battle.Tactic`, mirrored
-for the picker in `frontend/src/tactics.js`). Each changes one thing about the dice:
-**Assault** changes nothing; **Charge** adds 1 to every attacking die, but a failed charge
-costs one more unit if the attacker can spare it, and walls break charges, so it is for
-armies and parties only; **Flank** needs an ally's army (a teammate's party) within 3% of
-the map's width and takes a die from the defender (never the last); **Probe** takes 1 from
-every attacking die, but a failed probe costs nothing. Bots always assault.
+New games in both campaigns use Risk-style battles (`riskBattles` on the saved game; the rules
+are in `Battle.java`). Try them on a page at `docs/previews/risk-battles.html`.
+
+- **One clash.** The attacker rolls one die per unit, up to three; the defender rolls up to two. A
+  side with no units still rolls one. Highest meets highest, then second meets second. Each lower
+  die costs a unit, and ties go to the defender.
+- **Press the attack.** After each clash the attacker presses for free or stops. The attack ends
+  when a clash costs them more units than it costs the defender. A party or army gets one attack a turn. Doing
+  anything else, ending the turn or running out of time also ends it.
+- **Falling.** A leader falls, or a castle is captured, when it loses a pair in a clash it began
+  with no units. If both sides would fall, only the attacker does.
+- **The Ring-bearer** loses units like anyone else, but the attack ends when their last unit is
+  gone. Only a fresh attack can take their life. This also protects them in attacks they start.
+- **Bonuses** go on the highest die only, up to 2 either way. Extra dice are rolled too and the best
+  three (attack) or two (defence) count. Defending on volcanic ground or Mount Doom is −1.
+- **Tactics** last the whole attack (`Battle.Tactic`, mirrored in `frontend/src/tactics.js`).
+  **Assault** changes nothing. **Charge** is +1, but a clash that goes against you costs 1 more unit
+  (never the last), and walls break charges. **Flank** needs an ally's army within 3% of the map's
+  width and rolls 1 extra die. **Probe** is one clash with one die, free if it fails. Bots always assault.
+- **The Iron Throne.** Each dragon rolls 1 extra die, and a clash won against a castle burns 1 more unit.
+  Allies defending together count all their units toward the two dice and roll 1 extra; only the
+  army attacked takes losses. The Moon Door costs 1 more unit when a clash goes against the attacker. The
+  Dead raise a unit for each attack that costs an army more than it costs them.
+
+Attack and press buttons show the exact chance to win the whole attack, worked out on the server.
+Every clash plays on all screens (`ClashScene.vue`) and can be skipped.
+
+### Winning units back
+
+New games in both campaigns start with bigger armies that can recover (`replenish` on the saved game;
+the shared numbers are in `Reinforcements.java`). Older games keep their sizes and rules.
+
+- **Army growth in new War of the Ring games.** In rounds 3, 5, 7 and 9 the limit rises by one
+  for every army except Frodo’s company. Regroup or rally at a beacon to fill those spaces. Garrison recovery stays
+  capped at starting strength. You may instead reinforce an uncontested friendly stronghold
+  with your own units. This reveals your army and ends your turn. You cannot withdraw guards.
+- **Regroup.** End your turn on a stronghold your side holds, without attacking and with no enemy in
+  sight there, and your army wins back up to 2 units, up to its current limit. In The Iron Throne
+  a partner's castle counts, and gold, Fate and house powers can still take an army past its start. The
+  End turn button says what you would win back. A hidden enemy doesn't block it, because refusing would
+  give it away, and a hidden army regroups without a word in the log.
+- **Garrisons.** In War of the Ring each wins back 1 unit every second round (from round 3), up to its
+  starting size, whoever holds it. In The Iron Throne they muster as before (see *Holdings grow*).
+- **Hold what you take.** Whoever captures a castle chooses how many units stay (`HoldCard.vue`). In
+  War of the Ring the turn waits for the answer. Ending the turn or running out of time leaves nobody.
+- **The Iron Throne's numbers.** Armies are twice the size, the Dead's too, and in the Kingsroad game
+  each army of the Dead can grow to 16. A house's own seat starts with 4 defenders and castles nobody
+  holds with 1 more than before. An heir who rises after a broken army has 2 units. Reaving takes a
+  castle of 2 or less.
+- **Winterfell** stands nearest the Dead, so it always starts with 2 more defenders than other great
+  seats: 6 under the Starks, 5 if nobody plays them. It is fair to rivals because garrisons can't march
+  out: the Stark army is no bigger than Lannister's, and other great seats muster up to 5 anyway.
+- **Bots** leave a third of the army, at most 2, in what they capture. Hard bots fall back to regroup at
+  half strength, easy ones with no units left.
+
+Games saved before this keep the old rules: one die per unit, the higher total wins, the loser loses
+one unit, bonuses count on every die, and the Iron Throne sells one more assault for 2 gold.
 
 ### Winning
 
@@ -272,7 +317,7 @@ player can see it, and it grows by 1 at the start of each round after the first.
 | --- | --- |
 | 6 | The Eye glances: the Ring-bearer is revealed. |
 | 9 | The Eye stirs: mountains, volcanic ground and forest no longer hide the Ring-bearer. Wearing the Ring still does. |
-| 12 | The Eye finds them: the Ring-bearer can't hide or wear the Ring, and fights at −1 on every die until they rest. |
+| 12 | The Eye finds them: the Ring-bearer can't hide or wear the Ring, and fights at −1 until they rest. |
 
 ### Leader abilities
 
@@ -285,20 +330,22 @@ the rest always apply.
 | Frodo | Sting | At the start of Frodo's turn, hidden enemies within about 120 miles are revealed. |
 | Sam | Faithful | Putting on the Ring adds 1 to the burden instead of 2. |
 | Merry | Horn-call of Buckland (**once**) | Win back 1 lost unit. |
-| Pippin | Guard of the Citadel | Defends at +2 a die on a Free Peoples stronghold. |
-| Théoden | Forth Eorlingas! (**once**) | The next attack this turn gets +2 a die. |
-| Éowyn | No living man | Attacks Khamûl and the Witch-king at +2 a die. |
-| Éomer | Riders of the Mark | Attacks at +1 a die after moving that turn. |
-| Aragorn | Army of the Dead (**once**) | The next attack this turn rolls 3 extra dice. |
-| Gandalf | You shall not pass | The first battle Gandalf loses costs nothing. |
-| Gimli | Axe of Durin | Attacks strongholds at +1 a die. |
+| Pippin | Guard of the Citadel | Defends at +2 on a Free Peoples stronghold. |
+| Théoden | Forth Eorlingas! (**once**) | The next attack this turn gets +2, for every clash. |
+| Éowyn | No living man | Attacks Khamûl and the Witch-king at +2. |
+| Éomer | Riders of the Mark | Attacks at +1 after moving that turn. |
+| Aragorn | Army of the Dead (**once**) | The next attack this turn rolls 3 extra dice in every clash and keeps the best three. |
+| Gandalf | You shall not pass | The first clash that goes against Gandalf costs nothing. |
+| Gimli | Axe of Durin | Attacks strongholds at +1. |
 | Galadriel | The Mirror (**once**) | Reveals every hidden enemy. |
-| Legolas | Elven bow | Attacks at +1 a die. |
+| Legolas | Elven bow | Attacks at +1. |
 | Arwen | Flight to the Ford | +4 movement points every round. |
-| Khamûl | Hunter of the Ring | Attacks the Ring-bearer at +2 a die. |
-| Saruman | The Voice of Saruman (**once**) | In the next attack this turn, the defender rolls 2 fewer dice (at least 1). |
+| Khamûl | Hunter of the Ring | Attacks the Ring-bearer at +2. |
+| Saruman | The Voice of Saruman (**once**) | In the next attack this turn, the defender is at −2 in every clash. |
 | Sauron | The Lidless Eye (**once**) | Reveals the Ring-bearer, takes the Ring off them and adds 1 to the burden. |
-| Witch-king | Terror of the Nazgûl | Parties that fight the Witch-king roll at −1 a die. |
+| Witch-king | Terror of the Nazgûl | Parties that fight the Witch-king are at −1. |
+
+Battle bonuses go on the highest die (see [Battles](#battles)).
 
 The abilities are in `backend/src/main/java/org/wargames/Heroes.java`. The burden
 and the battle modifiers are in `GameSessionController.java`, with tests in
@@ -334,13 +381,12 @@ it; the button of that name opens it again, with a link to the full rules. In sh
 - **The goal.** At round end hold four of the nine great seats alone or six with your one ally. More seats breaks a tie. Equal sides play on. Older games still require every castle and allow larger coalitions. Being the last side standing
   (every house outside your coalition, and the Dead, destroyed) also wins. The
   Dead win if every living house falls, or if they hold every castle. Neutral
-  castles start with small garrisons (1, or 2 for great seats and cities) so the
+  castles start with small garrisons (2, or 3 for great seats and cities) so the
   map can be taken.
 - **Both new campaign modes use the Kingsroad.**
   - March once a turn from one named place to a linked one, by land or sea. No movement points, and no
     trouble on the road. Storms close sea routes. Greyjoy sails between southern ports; dragons fly two links.
-  - Win an assault on a garrison that still holds, and you can pay 2 gold for one more assault that turn.
-  - Each army of the Dead stops growing at 8 units.
+  - Each army of the Dead stops growing at 16 units (8 in older games).
   - **Only in Great Council mode**, the Council meets when round 12 ends. If nobody has won, it crowns the side missing the
     fewest great seats (of 4 alone, 6 for two allies), then the most castles per house, then the most gold
     per house. Earlier turn order breaks a final tie. The Council passes over oathbreakers unless every
@@ -350,7 +396,7 @@ it; the button of that name opens it again, with a link to the full rules. In sh
   castle you hold. The turn card shows the steps and lights the next one.
 - **Holdings grow** (`ThronesGame.growHoldings`). Each of a house's turns counts for
   every castle it holds: every second one musters a garrison unit (up to 5 at great
-  seats and King's Landing, 4 at seats and cities, 3 elsewhere), and from the third in
+  seats and King's Landing, 4 at seats and cities, 3 elsewhere, or its starting size if that is more), and from the third in
   a row the castle pays 1 more gold. A castle that changes hands starts again; the
   castle's map card shows how long it has been held and what comes next.
 - **Legacy movement** in games saved before named routes works as in War of the Ring, with snow, desert, rivers,
@@ -365,12 +411,12 @@ it; the button of that name opens it again, with a link to the full rules. In sh
   a keep in the holder's colour with garrison dots, and round portraits.
 - **Succession.** When a leader falls, the next heir rises at the house's seat.
   A house is out when its line ends or it holds no castle.
-- **Coalitions.** From round two, while three houses live, two free houses each below three great seats can ally in **Houses**. Share sight, defence and victory. At four seats together, attackers gain one die against either partner. Leaving blocks new alliances and wins through the next two rounds, with normal income. Red Wedding grants +2 per die against a former ally that turn. A truce prevents attacks for three rounds including the current one, with no shared benefits. Older games keep their three-round income penalty.
+- **Coalitions.** From round two, while three houses live, two free houses each below three great seats can ally in **Houses**. Share sight, defence and victory. At four seats together, attackers gain one die against either partner. Leaving blocks new alliances and wins through the next two rounds, with normal income. Red Wedding grants +2 on the highest die against a former ally that turn. A truce prevents attacks for three rounds including the current one, with no shared benefits. Older games keep their three-round income penalty.
 - **The Long Night.** Winter arrives in round 8 (Fate cards can bring it
   sooner), and everyone sees it fall. Snow creeps south, the Dead's three armies
   grow every round, march on the Wall and then spread across the realm. Partners
   who both fight the Dead during the Long Night are **forged in winter**: +1 on
-  every die for the rest of the game, while they stay together. Only dragons,
+  their highest die for the rest of the game, while they stay together. Only dragons,
   Valyrian steel (Jon, Jaime or Arya) or Dragonstone's dragonglass can slay the
   Night King, and slaying him destroys every army of the Dead.
 - **Each house** has a passive ability and a once-per-game power. A Fate card is
@@ -474,8 +520,8 @@ mountains are hidden from them too.
   bots press on through trouble unless it would cost one of their last two units.
   The Dead's three armies are always played by the server, through the same paced turns.
 
-Hard bots simulate the dice before each fight and only take good odds; easy bots
-go for the nearest target, wander part of the way and take bad fights.
+Hard bots work out the odds before each fight, take only good ones and press while
+the attack is still likely to pay; easy bots go for the nearest target, wander part of the way and take bad fights.
 
 ### AI bots (War of the Ring)
 
@@ -693,3 +739,20 @@ Choose **Try a stronghold battle** on the campaign chooser, or open `/siege/inde
 - Drag cards to the left or right road, or select a card and tap a lane. The four-card hand rotates through six troops. Supply grows faster during the last 40 seconds. Use Bombard to damage an enemy lane or Sally to stun troops and reinforce a gate.
 - Ice slows attackers at Winterfell. Red Keep gates burn their own lane when breached. Minas Tirith repairs surviving gates after five quiet seconds.
 - Keys 1–4 select cards, Space selects an available special order, arrows deploy, Escape pauses. Pause also offers restart and stronghold selection.
+
+## Playing on as a party
+
+When an online game ends, everyone who played it is a party. It works across all three campaigns.
+
+- **The host picks the next game** on the end screen: the same campaign again or a different one, with its rules.
+  The others follow after 10 seconds, or at once with **Join**. **Wait here** stops the countdown.
+- **Anyone can leave** with **Leave the party**, and go back while the end screen is open. If the host leaves, the
+  next player becomes the host.
+- **In the next lobby** everyone picks a new character, house or fleet. The list shows who is still choosing, names
+  are filled in, and the host can still choose a different game. Turn clock and table talk settings carry over.
+- **Players who are away** can open the old game later and still follow. With alerts on, they get "Your party has a
+  new game".
+
+Bots, and players who handed their seat to one, are not in the party. Solo Vesper wars have none. The party lives in
+the finished game, so there is no account or friends list. The server side is `PartyController.java`, the screens
+`frontend/src/party.js` and `PartyPanel.vue`.

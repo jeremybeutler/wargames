@@ -40,6 +40,8 @@ public class BotScheduler {
      * scene (about six seconds) and leave the verdict up for a few more.
      */
     static final long BATTLE_DELAY_MS = 7500;
+    /** Extra pause for each further clash of a Risk-style attack that screens have yet to play. */
+    static final long CLASH_DELAY_MS = 2600;
 
     private record Pending(long dueAt, Consumer<String> turn) {}
 
@@ -51,13 +53,15 @@ public class BotScheduler {
      * Plays the next bot turn of {@code code} after the usual pause, unless one is already queued.
      * The pause is longer when {@code battleId} (the game's latest battle, or null) is a battle
      * this game had not been scheduled after before.
+     *
+     * @param unseen clashes no screen has shown yet; none when the attacker called off an attack everyone watched
      */
-    void schedule(String code, Consumer<String> turn, Integer battleId) {
+    void schedule(String code, Consumer<String> turn, Integer battleId, int unseen) {
         int battle = battleId == null ? -1 : battleId;
         Integer previous = lastBattle.put(code, battle);
         boolean newBattle = previous != null && previous != battle && battle != -1;
         long delay = TURN_DELAY_MS + java.util.concurrent.ThreadLocalRandom.current().nextLong(TURN_JITTER_MS + 1)
-            + (newBattle ? BATTLE_DELAY_MS : 0);
+            + (newBattle && unseen > 0 ? BATTLE_DELAY_MS + (unseen - 1) * CLASH_DELAY_MS : 0);
         pending.putIfAbsent(code, new Pending(System.currentTimeMillis() + delay, turn));
     }
 

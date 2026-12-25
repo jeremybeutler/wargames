@@ -74,9 +74,9 @@ final class Travel {
             return march;
         }
 
-        static TroubleView view(Trouble trouble) {
+        static TroubleView view(Trouble trouble, boolean riskBattles) {
             return trouble == null ? null : new TroubleView(trouble.title, trouble.text,
-                RoadTroubles.costText(trouble.cost), trouble.way, trouble.name, trouble.miles);
+                RoadTroubles.costText(trouble.cost, riskBattles), trouble.way, trouble.name, trouble.miles);
         }
     }
 

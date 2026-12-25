@@ -46,15 +46,27 @@ final class ThronesDeadAi {
         List<House> enemies = game.enemiesAt(room, dead);
         if (!enemies.isEmpty()) {
             game.attack(room, dead, enemies.get(0).id);
+            pressOn(room, dead);
             return true;
         }
         Castle castle = ThronesGame.castleAt(room, dead.x, dead.y);
         if (castle != null && !castle.owner.equals(dead.id)
             && (!WesterosRoutes.enabled(room) || !ThronesRules.isDead(castle.owner))) {
             game.attack(room, dead, castle.id);
+            pressOn(room, dead);
             return true;
         }
         return false;
+    }
+
+    /** The Dead feel no fear: they press a Risk-style attack unless it is plainly lost. */
+    private void pressOn(Room room, House dead) {
+        while (dead.alive && dead.units > 0 && game.pressable(room, dead)) {
+            House enemy = ThronesGame.livingHouse(room, room.attack.targetId);
+            Castle castle = enemy != null ? null : ThronesGame.castleAt(room, dead.x, dead.y);
+            if (ThronesBot.worth(game, room, dead, enemy, castle) < 0.4) return;
+            game.press(room, dead);
+        }
     }
 
     /** The nearest castle or visible army the Dead can reach over land. */
